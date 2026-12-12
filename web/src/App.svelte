@@ -81,6 +81,8 @@
   const suppressed = $derived(!sourceTables.length || sourceTables.some((s) => ['open_canada', 'irb'].includes(s.portal ?? 'open_canada')))
   /** The view joins IRCC's pre-2015 extracts to the monthly tables (data-raw/09c). */
   const spliced = $derived(sourceTables.some((s) => s.historical))
+  /** A year-end permit holder snapshot ("(at December 31)"), which misses stays that begin and end within a year. */
+  const yearEnd = $derived(!!app && app.series.includes('(at December 31)'))
 
   /** Download file name (without extension) describing the current view. */
   function fileBase(): string {
@@ -104,6 +106,7 @@
       title + (percent ? (l === 'fr' ? ' (pourcentage du total)' : ' (percentage of total)') : ''),
       ...(partialNote ? [`* ${partialNote}`] : []),
       ...(suppressed ? [i18n.t('suppression_note', l)] : []),
+      ...(yearEnd ? [i18n.t('year_end_note', l)] : []),
       ...(spliced ? [i18n.t('splice_note', l)] : []),
       ...sourceTables.map((s) => `${l === 'fr' ? 'Source :' : 'Source:'} ${s!.agency}, "${s!.table_name}", ` +
         `${s!.url}${i18n!.t('citation_last_updated', l, s!.updated_at)} (${s!.dataset_url})`),
@@ -141,6 +144,7 @@
     const residual = app.plotData?.rows.some((r) => r.category === 'Suppressed Residual') &&
       !hiddenCategories.has(i18n.category('Suppressed Residual', l))
     const notes = [...(partialNote ? [`* ${partialNote}`] : []),
+      ...(yearEnd ? [i18n.t('year_end_note', l)] : []),
       ...(residual ? [i18n.t('suppression_note', l)] : []), ...(spliced ? [i18n.t('splice_note', l)] : []),
       ...(sources ? [sources] : [])]
     const url = new URL('.', location.href).href.replace(/^https?:\/\//, '').replace(/\/$/, '')
@@ -334,6 +338,7 @@
         {/if}
         <p class="note">
           {#if partialNote}<strong class="partial-note"><span class="partial-mark" aria-hidden="true">*</span>{partialNote}</strong>{/if}
+          {#if yearEnd}<span class="year-end-note">{i18n.t('year_end_note', app.lang)}</span>{/if}
           {#if suppressed}{i18n.t('suppression_note', app.lang)}{/if}
           {#if spliced}{i18n.t('splice_note', app.lang)}{/if}
         </p>
@@ -365,6 +370,7 @@
   .icon-button:hover { background: var(--primary-tint); color: var(--primary); }
   .chart-card.fullscreen { border-radius: 0; overflow: auto; }
   .message { margin: 0; padding: 48px 0; text-align: center; color: var(--ink-3); }
+  .year-end-note { display: block; margin-bottom: 2px; }
   .partial-note { display: block; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
   .partial-mark { font-size: 15px; font-weight: 700; margin-right: 4px; }
   .note { margin: 0; font-weight: 400; font-size: 12px; line-height: 1.35; color: var(--ink-2); }

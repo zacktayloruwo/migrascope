@@ -184,6 +184,17 @@ STRINGS <- list(
                 "des tableaux mensuels avant de joindre les deux sources; voir À propos.")
   ),
 
+  # Shown under the "(at December 31)" permit holder series: a year-end
+  # snapshot misses anyone whose stay began and ended within the year.
+  year_end_note      = c(
+    en = paste0("People who entered and left Canada on a temporary permit within the same calendar ",
+                "year are not included in these counts. This is especially relevant for seasonal ",
+                "agricultural workers."),
+    fr = paste0("Les personnes entrées au Canada et reparties au cours de la même année civile avec ",
+                "un permis temporaire ne sont pas comprises dans ces nombres. C'est particulièrement ",
+                "le cas des travailleurs agricoles saisonniers.")
+  ),
+
   no_data            = c(en = "No data for this selection.",
                           fr = "Aucune donnée pour cette sélection."),
   stock_suffix       = c(en = "— point-in-time snapshot, not summed across months",
