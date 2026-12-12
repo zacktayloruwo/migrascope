@@ -4,6 +4,7 @@
   import { Explorer } from './lib/state.svelte'
   import { I18n, formatDate, formatMonth, themeLabel } from './lib/i18n'
   import { buildCsv, downloadBlob, downloadText, slug } from './lib/csv'
+  import { GENDER_SUB_PREFIX } from './query/constants'
   import { renderSlide } from './lib/slide'
   import Header from './components/Header.svelte'
   import Controls from './components/Controls.svelte'
@@ -83,6 +84,8 @@
   const spliced = $derived(sourceTables.some((s) => s.historical))
   /** A year-end permit holder snapshot ("(at December 31)"), which misses stays that begin and end within a year. */
   const yearEnd = $derived(!!app && app.series.includes('(at December 31)'))
+  /** A male and a female bar per period (the Gender control's By gender). */
+  const paired = $derived(!!app?.plotData?.groups)
 
   /** Download file name (without extension) describing the current view. */
   function fileBase(): string {
@@ -107,6 +110,7 @@
       ...(partialNote ? [`* ${partialNote}`] : []),
       ...(suppressed ? [i18n.t('suppression_note', l)] : []),
       ...(yearEnd ? [i18n.t('year_end_note', l)] : []),
+      ...(paired ? [i18n.t('gender_note', l)] : []),
       ...(spliced ? [i18n.t('splice_note', l)] : []),
       ...sourceTables.map((s) => `${l === 'fr' ? 'Source :' : 'Source:'} ${s!.agency}, "${s!.table_name}", ` +
         `${s!.url}${i18n!.t('citation_last_updated', l, s!.updated_at)} (${s!.dataset_url})`),
@@ -117,7 +121,9 @@
       header: categoryName,
       periodLabel: data.draws ? (l === 'fr' ? 'Date et ronde' : 'Date and draw') : l === 'fr' ? 'Période' : 'Period',
       percent,
-      notes
+      notes,
+      groupLabel: (g) => i18n!.category(g, l),
+      ungroupedLabel: i18n.t('gender_other', l)
     })
     downloadText(`${fileBase()}.csv`, csv)
   }
@@ -145,6 +151,7 @@
       !hiddenCategories.has(i18n.category('Suppressed Residual', l))
     const notes = [...(partialNote ? [`* ${partialNote}`] : []),
       ...(yearEnd ? [i18n.t('year_end_note', l)] : []),
+      ...(paired ? [i18n.t('gender_note', l)] : []),
       ...(residual ? [i18n.t('suppression_note', l)] : []), ...(spliced ? [i18n.t('splice_note', l)] : []),
       ...(sources ? [sources] : [])]
     const url = new URL('.', location.href).href.replace(/^https?:\/\//, '').replace(/\/$/, '')
@@ -181,34 +188,65 @@
   $effect(() => { if (app) document.documentElement.lang = app.lang })
 
   /**
-   * Keep each About heading in the same column as the text under it. Chrome
-   * ignores break-after: avoid inside CSS columns, so a heading could end a
-   * column with its text at the top of the next. Each heading is wrapped with
-   * the paragraph that follows (or, for a list, just its first item, so long
-   * lists can still flow across columns) in a block columns can't split.
+   * The About page split at its #### headings: the text before the first
+   * heading, then one section per heading. Each section's title spans the
+   * page with a rule above it, and its own text flows in columns under it,
+   * so a section's columns stay together beneath their title. Short
+   * sections stay in one column rather than splitting a paragraph or two.
    */
-  function keepHeadingsWithText(html: string): string {
+  function aboutSections(html: string): { intro: string; sections: { id: string; title: string; html: string; multi: boolean }[] } {
     const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html')
     const root = doc.body.firstElementChild!
-    for (const heading of [...root.querySelectorAll('h3, h4')]) {
-      const next = heading.nextElementSibling
-      const keep = doc.createElement('div')
-      keep.className = 'keep'
-      heading.before(keep)
-      keep.append(heading)
-      if (!next) continue
-      if ((next.tagName === 'UL' || next.tagName === 'OL') && next.firstElementChild) {
-        const lead = doc.createElement(next.tagName.toLowerCase())
-        lead.className = 'lead'
-        lead.append(next.firstElementChild)
-        keep.append(lead)
+    let intro = ''
+    const sections: { id: string; title: string; html: string; multi: boolean }[] = []
+    for (const el of [...root.children]) {
+      if (el.tagName === 'H4' || el.tagName === 'H3') {
+        const title = el.textContent ?? ''
+        sections.push({ id: `about-${slug([title]) || sections.length}`, title, html: '', multi: false })
+      } else if (sections.length) {
+        sections[sections.length - 1].html += el.outerHTML
       } else {
-        keep.append(next)
+        intro += el.outerHTML
       }
     }
-    return root.innerHTML
+    for (const sec of sections) sec.multi = sec.html.replace(/<[^>]+>/g, '').length > 700
+    return { intro, sections }
   }
-  const aboutHtml = $derived(app && i18n ? keepHeadingsWithText(app.meta.aboutHtml[app.lang]) : '')
+  const about = $derived(app && i18n ? aboutSections(app.meta.aboutHtml[app.lang]) : { intro: '', sections: [] })
+
+  /** The section in view, highlighted in the contents rail. */
+  let currentSection = $state('')
+  /** The section a rail click is scrolling to: highlighted until the scroll ends, whatever passes by. */
+  let scrollingTo: string | null = null
+  function goToSection(id: string) {
+    const el = document.getElementById(id)
+    if (!el) return
+    // scroll rather than set location.hash, which holds the app's view state
+    scrollingTo = id
+    currentSection = id
+    window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 12, behavior: 'smooth' })
+  }
+  /** The last section whose title has reached the top of the window (at the page's end, the last one in view). */
+  function trackSection() {
+    if (scrollingTo) return
+    const tops = about.sections.map((sec) => ({ id: sec.id, top: document.getElementById(sec.id)?.getBoundingClientRect().top ?? Infinity }))
+    const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4
+    const line = atEnd ? window.innerHeight * 0.8 : 120
+    currentSection = tops.filter((t) => t.top <= line).at(-1)?.id ?? tops[0]?.id ?? ''
+  }
+  $effect(() => {
+    if (app?.view !== 'about' || !about.sections.length) return
+    let idle: ReturnType<typeof setTimeout> | undefined
+    const onScroll = () => {
+      clearTimeout(idle)
+      // a rail click's smooth scroll is over once scrolling pauses; the clicked section stays highlighted
+      idle = setTimeout(() => { if (scrollingTo) scrollingTo = null; else trackSection() }, 120)
+      trackSection()
+    }
+    const raf = requestAnimationFrame(trackSection)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => { cancelAnimationFrame(raf); clearTimeout(idle); window.removeEventListener('scroll', onScroll) }
+  })
 
   /**
    * The Note's first sentence when some plotted periods are incomplete, e.g.
@@ -237,12 +275,17 @@
     return `${lead}${parts.join(l === 'fr' ? ' ; ' : '; ')}.`
   })
 
+  /** Date of the latest Express Entry draw in draws.json (fetched after every draw, so later than dataThrough). */
+  const lastDraw = $derived(app?.meta.drawData?.draws.date.reduce((a, d) => (d > a ? d : a), '') || null)
+
   /** app.R: output$plot_title */
   const title = $derived.by(() => {
     if (!app || !i18n || !app.scope || !app.params) return ''
     const l = app.lang
     const parts = [themeLabel(app.theme, l), i18n.translate(app.series, 'series', l)]
-    if (app.scope.facet !== 'Total') parts.push(i18n.translate(app.scope.facet, 'facet', l))
+    if (app.params.genderSub) parts.push(i18n.translate(app.catLevel.slice(GENDER_SUB_PREFIX.length), 'facet', l))
+    else if (app.scope.facet !== 'Total' && !app.params.genderPairs) parts.push(i18n.translate(app.scope.facet, 'facet', l))
+    if (app.params.genderPairs) parts.push(i18n.t('gender_by', l))
     if (app.params.drill1) parts.push(i18n.category(app.params.drill1, l))
     if (app.params.drill2) parts.push(i18n.category(app.params.drill2, l))
     let t = parts.join(' → ')
@@ -264,18 +307,39 @@
       <article class="card about">
         <h1>{i18n.t('about_page_title', app.lang)}</h1>
         <!-- Rendered at build time from app/ABOUT*.md, which is part of this repo. -->
-        <div class="about-text">{@html aboutHtml}</div>
+        <div class="about-layout">
+          <nav class="about-rail" aria-label={app.lang === 'fr' ? 'Sommaire' : 'Contents'}>
+            <p class="rail-title">{app.lang === 'fr' ? 'Sommaire' : 'Contents'}</p>
+            <ul>
+              {#each about.sections as sec (sec.id)}
+                <li><button type="button" aria-current={currentSection === sec.id ? 'true' : undefined}
+                            onclick={() => goToSection(sec.id)}>{sec.title}</button></li>
+              {/each}
+            </ul>
+          </nav>
+          <div class="about-body">
+            <div class="about-text">{@html about.intro}</div>
+            {#each about.sections as sec (sec.id)}
+              <section class="about-section" id={sec.id} aria-labelledby={`${sec.id}-h`}>
+                <h2 id={`${sec.id}-h`}>{sec.title}</h2>
+                <div class="about-text" class:multi={sec.multi}>{@html sec.html}</div>
+              </section>
+            {/each}
         {#if app.meta.dataPulled}
           <p class="pulled">
             {#if app.lang === 'fr'}
               Données téléchargées du Portail du gouvernement ouvert le <strong>{formatDate(app.meta.dataPulled, 'fr')}</strong>;
               elles couvrent la période jusqu’à <strong>{formatMonth(app.meta.dataThrough, 'fr')}</strong>.
+              {#if lastDraw}Les rondes d’invitations d’Entrée express vont jusqu’à celle du <strong>{formatDate(lastDraw, 'fr')}</strong>.{/if}
             {:else}
               Data last pulled from the Open Government Portal on <strong>{formatDate(app.meta.dataPulled, 'en')}</strong>,
               covering up to <strong>{formatMonth(app.meta.dataThrough, 'en')}</strong>.
+              {#if lastDraw}Express Entry rounds of invitations run to the draw of <strong>{formatDate(lastDraw, 'en')}</strong>.{/if}
             {/if}
           </p>
         {/if}
+          </div>
+        </div>
       </article>
     {:else}
       <Controls {app} {i18n} />
@@ -339,6 +403,7 @@
         <p class="note">
           {#if partialNote}<strong class="partial-note"><span class="partial-mark" aria-hidden="true">*</span>{partialNote}</strong>{/if}
           {#if yearEnd}<span class="year-end-note">{i18n.t('year_end_note', app.lang)}</span>{/if}
+          {#if paired}<span class="year-end-note">{i18n.t('gender_note', app.lang)}</span>{/if}
           {#if suppressed}{i18n.t('suppression_note', app.lang)}{/if}
           {#if spliced}{i18n.t('splice_note', app.lang)}{/if}
         </p>
@@ -375,18 +440,36 @@
   .partial-mark { font-size: 15px; font-weight: 700; margin-right: 4px; }
   .note { margin: 0; font-weight: 400; font-size: 12px; line-height: 1.35; color: var(--ink-2); }
   /* Fills the window below the header; text flows into a second column once there's room for two readable ones. */
-  .about { min-height: calc(100vh - 88px); line-height: 1.4; display: flex; flex-direction: column; }
-  .about h1 { margin: 0 0 8px; font-size: 24px; }
-  .about-text { columns: 2 34em; column-gap: 48px; column-rule: 1px solid var(--border); flex: 1; }
+  .about { min-height: calc(100vh - 88px); line-height: 1.4; }
+  .about h1 { margin: 0 0 12px; font-size: 24px; }
+  /* A contents rail beside the text; it stays in view while the page scrolls. */
+  .about-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; align-items: start; }
+  .about-rail { position: sticky; top: 16px; font-size: 14px; }
+  .rail-title { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.04em; }
+  .about-rail ul { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--border); }
+  .about-rail button {
+    display: block; width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer;
+    padding: 5px 10px; margin-left: -2px; border-left: 2px solid transparent; color: var(--ink-2); font: inherit; line-height: 1.3;
+  }
+  .about-rail button:hover { color: var(--primary); background: var(--primary-tint); }
+  .about-rail button[aria-current='true'] { color: var(--primary); border-left-color: var(--primary); font-weight: 600; }
+  /* Each section: a full-width title with a rule above, then its own text, in columns when it's long. */
+  .about-section { border-top: 1px solid var(--border); margin-top: 20px; padding-top: 14px; scroll-margin-top: 16px; }
+  .about-section h2 { font-family: var(--font-display); font-weight: 400; font-size: 20px; line-height: 1.25; margin: 0 0 8px; }
+  .about-text.multi { columns: 2 30em; column-gap: 40px; column-rule: 1px solid var(--border); }
   .about-text :global(:first-child) { margin-top: 0; }
-  .about-text :global(.keep) { break-inside: avoid; }
-  .about-text :global(.keep > ul.lead) { margin-bottom: 0.25em; }
   .about-text :global(li), .about-text :global(p) { break-inside: avoid; }
   .about-text :global(p) { margin: 0 0 0.6em; }
   .about-text :global(ul) { margin: 0 0 0.6em; padding-left: 1.2em; }
   .about-text :global(li) { margin-bottom: 0.25em; }
   .pulled { margin: 24px 0 0; padding-top: 14px; border-top: 1px solid var(--border); font-size: 14px; color: var(--ink-2); }
-  .about :global(h3) { font-family: var(--font-display); font-weight: 400; font-size: 22px; }
-  .about :global(h4) { font-family: var(--font-display); font-weight: 400; font-size: 18px; line-height: 1.25; margin: 16px 0 4px; }
+  @media (max-width: 900px) {
+    /* the rail becomes a wrapped list of links above the text */
+    .about-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .about-rail { position: static; }
+    .about-rail ul { display: flex; flex-wrap: wrap; gap: 4px; border-left: 0; }
+    .about-rail button { border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 4px 8px; }
+    .about-rail button[aria-current='true'] { border-color: var(--primary); }
+  }
   @media (max-width: 640px) { .page { padding: 16px 12px 32px; } .card { padding: 16px; } }
 </style>

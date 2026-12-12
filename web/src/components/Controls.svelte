@@ -6,6 +6,7 @@
   import { GEO_LEVELS, GRANULARITIES, type Explorer, type GeoLevel } from '../lib/state.svelte'
   import { THEMES, type I18n } from '../lib/i18n'
   import type { Granularity } from '../query/plotData'
+  import { GENDER_SUB_PREFIX } from '../query/constants'
 
   let { app, i18n }: { app: Explorer; i18n: I18n } = $props()
 
@@ -15,19 +16,15 @@
   }
   const granKey: Record<Granularity, string> = { Monthly: 'monthly', Quarterly: 'quarterly', Annual: 'annual', Draw: 'by_draw' }
   // "By draw" only appears for series plotted draw by draw (Express Entry rounds).
-  const granButtons = $derived<Granularity[]>(app.granularityChoices.includes('Draw') ? [...GRANULARITIES, 'Draw'] : GRANULARITIES)
+  // coarsest first: Annual, Quarterly, Monthly (and By draw, first, for Express Entry rounds)
+  const granButtons = $derived<Granularity[]>(
+    [...(app.granularityChoices.includes('Draw') ? [...GRANULARITIES, 'Draw' as const] : GRANULARITIES)].reverse())
   const yearOptions = $derived(app.scope
     ? Array.from({ length: app.yearBounds[1] - app.yearBounds[0] + 1 }, (_, i) => app.yearBounds[0] + i)
     : [])
   const themes = $derived(THEMES.filter((t) => app.meta.summary.some((r) => r.theme === t.id)))
   const unavailable = $derived(GEO_LEVELS.filter((g) => !app.geoAvailable.has(g)))
   const TOP_N_CHOICES = Array.from({ length: 14 }, (_, i) => i + 2) // 2-15, as in the R app
-  /** "Max categories shown (rest grouped as 'Other')" split before the bracket, shown on two lines. */
-  const topNLabel = $derived.by(() => {
-    const text = i18n.t('top_n_label', l)
-    const i = text.indexOf(' (')
-    return i < 0 ? [text, ''] : [text.slice(0, i), text.slice(i + 1)]
-  })
 </script>
 
 <section class="card" aria-label={l === 'fr' ? 'Paramètres du graphique' : 'Chart settings'}>
@@ -42,12 +39,13 @@
       {#each app.seriesOptions as s (s)}<option value={s}>{i18n.translate(s || '(unnamed series)', 'series', l)}</option>{/each}
     </select>
 
-    {#if app.showBreakdown}
+    {#if app.showBreakdown && app.catChoices.length > 1}
       <span class="word">{l === 'fr' ? 'réparti par' : 'broken down by'}</span>
       <select class="pill" aria-label={i18n.t('breakdown_label', l)} value={app.catLevel}
               onchange={(e) => app.setCatLevel(e.currentTarget.value)}>
         {#each app.catChoices as c (c)}
-          <option value={c}>{c === 'none' ? i18n.t('none_choice', l) : i18n.translate(c, 'facet', l)}</option>
+          <option value={c}>{c === 'none' ? i18n.t('none_choice', l)
+            : i18n.translate(c.startsWith(GENDER_SUB_PREFIX) ? c.slice(GENDER_SUB_PREFIX.length) : c, 'facet', l)}</option>
         {/each}
       </select>
       {#if app.drill1Needed}
@@ -85,8 +83,9 @@
       <div class="segmented">
         {#each GEO_LEVELS as g (g)}
           <button type="button" aria-pressed={app.geoLevel === g} disabled={!app.geoAvailable.has(g)}
-                  title={!app.geoAvailable.has(g) ? i18n.t('geo_not_available', l) : undefined}
-                  onclick={() => app.setGeoLevel(g)}>{i18n.t(geoLabelKey[g], l)}</button>
+                  aria-label={g === 'PT' ? i18n.t(geoLabelKey[g], l) : undefined}
+                  title={!app.geoAvailable.has(g) ? i18n.t('geo_not_available', l) : g === 'PT' ? i18n.t(geoLabelKey[g], l) : undefined}
+                  onclick={() => app.setGeoLevel(g)}>{i18n.t(g === 'PT' ? 'province_territory_short' : geoLabelKey[g], l)}</button>
         {/each}
       </div>
       {#if unavailable.length}
@@ -108,14 +107,30 @@
       </div>
     </div>
 
+    {#if app.showGender}
+      <div class="group" role="group" aria-labelledby="lbl-gender">
+        <span class="label" id="lbl-gender">{i18n.t('gender_label', l)}</span>
+        <div class="segmented">
+          <button type="button" aria-pressed={!app.genderBy} onclick={() => (app.gender = 'total')}>
+            {i18n.t('gender_total', l)}</button>
+          <button type="button" aria-pressed={app.genderBy} disabled={!app.genderAvailable}
+                  title={!app.genderAvailable ? i18n.t('gender_not_available', l) : undefined}
+                  onclick={() => (app.gender = 'by')}>{i18n.t('gender_by', l)}</button>
+        </div>
+        {#if !app.genderAvailable}<span class="hint">{i18n.t('gender_not_available', l)}</span>{/if}
+      </div>
+    {/if}
+
     <div class="group" role="group" aria-labelledby="lbl-display">
       <span class="label" id="lbl-display">{i18n.t('display_as_label', l)}</span>
       <div class="segmented">
-        <button type="button" aria-pressed={app.displayAs === 'absolute'} onclick={() => (app.displayAs = 'absolute')}>
-          {i18n.t('absolute_values', l)}
+        <button type="button" aria-pressed={app.displayAs === 'absolute'} onclick={() => (app.displayAs = 'absolute')}
+                aria-label={i18n.t('absolute_values', l)} title={i18n.t('absolute_values', l)}>
+          {i18n.t('absolute_short', l)}
         </button>
         <button type="button" aria-pressed={app.displayAs === 'percent'} disabled={!app.percentAllowed}
-                onclick={() => (app.displayAs = 'percent')}>{i18n.t('percentage_total', l)}</button>
+                aria-label={i18n.t('percentage_total', l)} title={i18n.t('percentage_total', l)}
+                onclick={() => (app.displayAs = 'percent')}>{i18n.t('percent_short', l)}</button>
       </div>
     </div>
 
@@ -134,9 +149,9 @@
       </div>
     </div>
 
-    <label class="group inline">
-      <span class="label">{topNLabel[0]}{#if topNLabel[1]}<br />{topNLabel[1]}{/if}</span>
-      <select value={app.topN} onchange={(e) => (app.topN = Number(e.currentTarget.value))}
+    <label class="group">
+      <span class="label">{i18n.t('top_n_label', l)}</span>
+      <select class="top-n" value={app.topN} onchange={(e) => (app.topN = Number(e.currentTarget.value))}
               disabled={app.scope?.measure === 'level'}
               title={app.scope?.measure === 'level' ? i18n.t('geo_not_available', l) : undefined}>
         {#each TOP_N_CHOICES as n (n)}<option value={n}>{n}</option>{/each}
@@ -169,7 +184,10 @@
   .group { display: flex; flex-direction: column; gap: 3px; }
   .label { color: var(--ink-3); font-weight: 600; font-size: 12px; max-width: 220px; line-height: 1.3; }
   .hint { color: var(--ink-3); font-weight: 400; font-size: 11px; max-width: 360px; }
-  .segmented { display: flex; flex-wrap: wrap; border: 1px solid var(--border-strong); border-radius: 7px; overflow: hidden; }
+  /* a hint under a button group wraps to the buttons' width rather than widening its column */
+  .group[role='group'] > .hint { width: 0; min-width: 100%; }
+  /* align-self: as wide as its buttons, not stretched to a longer hint below it */
+  .segmented { display: flex; flex-wrap: wrap; align-self: flex-start; border: 1px solid var(--border-strong); border-radius: 7px; overflow: hidden; }
   .segmented button {
     border: 0; border-left: 1px solid var(--border-strong); background: var(--surface);
     padding: 4px 9px; cursor: pointer; min-height: 30px;
@@ -178,7 +196,7 @@
   .segmented button[aria-pressed='true'] { background: var(--primary); color: #fff; font-weight: 600; }
   .segmented button:disabled { color: #8A93A2; background: #F4F2EE; cursor: not-allowed; }
   .years { display: flex; align-items: center; gap: 6px; }
-  .group.inline { flex-direction: row; align-items: center; gap: 8px; }
+  .top-n { align-self: flex-start; }
   .arrow { color: var(--ink-3); }
   .years select, .group select {
     border: 1px solid var(--border-strong); border-radius: 7px; padding: 3px 6px; background: var(--surface); min-height: 30px;

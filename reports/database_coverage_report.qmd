@@ -51,8 +51,8 @@ short_slug <- function(table_id, max_chars = 40) {
 ## Purpose and methodology
 
 This report describes what actually made it into `app/data/immigration.duckdb`'s
-`series_facts` table - the deduplicated, per-(theme, series) table the Shiny
-app queries directly - and cross-checks it against the raw source downloads
+`series_facts` table - the deduplicated, per-(theme, series) table the web
+app's export is built from - and cross-checks it against the raw source downloads
 to see whether any breakdown IRCC/IRB actually publishes failed to survive
 the pipeline.
 

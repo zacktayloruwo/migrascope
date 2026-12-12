@@ -14,23 +14,33 @@ export interface CsvOptions {
   periodLabel: string
   percent: boolean
   notes: string[]
+  /** Paired views (data.groups): a column per bar and category, headed "<group> – <category>". */
+  groupLabel?: (group: string) => string
+  /** Paired views: header of the column counting the genders not drawn (data.ungrouped; counts only). */
+  ungroupedLabel?: string
 }
 
 const quote = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
 
 export function buildCsv(data: PlotData, o: CsvOptions): string {
   const key = (c: string | null) => c ?? '\u0000NA'
+  const groups = data.groups ?? [null]
   const cells = new Map<string, number>()
   for (const r of data.rows) {
-    const k = `${key(r.category)}␟${r.period}`
+    const k = `${r.group ?? ''}␟${key(r.category)}␟${r.period}`
     cells.set(k, (cells.get(k) ?? 0) + r.value)
   }
   const fmt = (v: number | undefined) =>
     v === undefined ? '' : o.percent ? v.toFixed(2) : String(Math.round(v * 100) / 100)
 
-  const lines = [[o.periodLabel, ...o.columns.map(o.header)].map(quote).join(',')]
+  const cols = groups.flatMap((g) => o.columns.map((c) => ({ g, c })))
+  const headerOf = ({ g, c }: { g: string | null; c: string | null }) =>
+    g == null ? o.header(c) : `${o.groupLabel ? o.groupLabel(g) : g} – ${o.header(c)}`
+  const extra = data.groups && data.ungrouped && !o.percent && o.ungroupedLabel ? o.ungroupedLabel : null
+  const lines = [[o.periodLabel, ...cols.map(headerOf), ...(extra ? [extra] : [])].map(quote).join(',')]
   for (const period of data.periodOrder) {
-    lines.push([period, ...o.columns.map((c) => fmt(cells.get(`${key(c)}␟${period}`)))].map(quote).join(','))
+    lines.push([period, ...cols.map(({ g, c }) => fmt(cells.get(`${g ?? ''}␟${key(c)}␟${period}`))),
+      ...(extra ? [fmt(data.ungrouped![period] ?? 0)] : [])].map(quote).join(','))
   }
   if (o.notes.length) {
     lines.push('')

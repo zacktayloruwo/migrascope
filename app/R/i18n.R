@@ -54,6 +54,7 @@ SERIES_FACET_LABELS_FR <- c(
   # facet ("Outcome" shared between series and facet vocab - same word, kept once)
   "Age" = "Âge",
   "Age Group" = "Groupe d'âge",
+  "Skill Level" = "Niveau de compétence",
   "Citizenship" = "Citoyenneté",
   "Claim Office Type" = "Type de bureau de demande",
   "Country of Citizenship" = "Pays de citoyenneté",
@@ -138,8 +139,21 @@ STRINGS <- list(
   geo_agg_label      = c(en = "Geographic Aggregation",  fr = "Agrégation géographique"),
   display_as_label   = c(en = "Display as",              fr = "Afficher comme"),
   year_range_label   = c(en = "Year Range",              fr = "Plage d'années"),
-  top_n_label        = c(en = "Max categories shown (rest grouped as ‘Other’)",
-                          fr = "Nombre maximal de catégories affichées (le reste groupé sous « Autre »)"),
+  top_n_label        = c(en = "Max categories shown",    fr = "Catégories (max.)"),
+  # Gender control (web app): Total, or a male and a female bar per period.
+  gender_label       = c(en = "Gender",                  fr = "Genre"),
+  gender_total       = c(en = "Total",                   fr = "Total"),
+  gender_by          = c(en = "By gender",               fr = "Selon le genre"),
+  gender_not_available = c(en = "Not published by gender",
+                           fr = "Non publié selon le genre"),
+  gender_other       = c(en = "Another gender or not stated", fr = "Autre genre ou non indiqué"),
+  gender_note        = c(
+    en = paste0("M marks the male bar and F the female bar of each pair. People of another gender or whose ",
+                "gender wasn't stated aren't drawn; the tooltip and the CSV give their number."),
+    fr = paste0("H désigne la barre des hommes et F celle des femmes dans chaque paire. Les personnes d'un ",
+                "autre genre ou dont le genre n'est pas indiqué ne sont pas représentées ; l'infobulle et le ",
+                "fichier CSV en donnent le nombre.")
+  ),
 
   none_choice        = c(en = "None",                   fr = "Aucun"),
   drill_all_choice   = c(en = "All categories",         fr = "Toutes les catégories"),
@@ -159,6 +173,10 @@ STRINGS <- list(
   csd                = c(en = "CSD",                     fr = "SDR"),
   absolute_values    = c(en = "Absolute Values",         fr = "Valeurs absolues"),
   percentage_total   = c(en = "Percentage of Total",     fr = "Pourcentage du total"),
+  # Short button labels (web app); the full labels above stay as tooltips and in exports.
+  province_territory_short = c(en = "Pr/Terr",          fr = "Prov./terr."),
+  absolute_short     = c(en = "Abs",                     fr = "Abs"),
+  percent_short      = c(en = "%",                       fr = "%"),
 
   suppression_note   = c(
     en = paste0("Note: IRCC/IRB suppress (“--”) any value between 0 and 5 to protect ",

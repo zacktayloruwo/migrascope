@@ -1,5 +1,5 @@
 # Golden files for the web app's TypeScript query layer (docs/wasm-port-plan.md,
-# "Proving parity"). Runs the Shiny app's own build_series_plot_data() and
+# "Proving parity"). Runs the R helpers' build_series_plot_data() and
 # list_series_breakdown_values() over a stratified set of view configurations
 # and writes the inputs + outputs to web/tests/golden/, one JSON file per
 # theme. web/tests/parity.test.ts runs the TypeScript port over the exact

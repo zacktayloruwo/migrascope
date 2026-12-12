@@ -1,6 +1,6 @@
 # Normalizes every tidy long table in data/processed/ into one unified
-# schema and loads it into a DuckDB database (data/immigration.duckdb) for
-# the Shiny app to query.
+# schema and loads it into a DuckDB database (app/data/immigration.duckdb),
+# which data-raw/08 and 10 turn into the web app's data.
 #
 # The 89 processed tables come in two shapes (see R/process_utils.R):
 #  - "pivot" tables already have level_1..level_k / row_level /

@@ -1,7 +1,8 @@
-// Explorer state and the selector cascade, ported from app.R's observers.
+// Explorer state and the selector cascade, ported from the retired Shiny
+// app's observers (app.R, in git history).
 //
-// Shiny wires the cascade as chains of observers that fire in an order Shiny
-// doesn't guarantee (app.R has long comments about the resulting bugs). Here
+// Shiny wired the cascade as chains of observers that fire in an order Shiny
+// doesn't guarantee (app.R had long comments about the resulting bugs). Here
 // each user action is a method that applies the same rules in a fixed order,
 // and everything downstream is a lazily computed $derived value. Differences
 // from app.R, both deliberate:
@@ -12,7 +13,7 @@
 //    filter a "Total" view by a stale drill value and show no data).
 
 import type { SeriesFactsColumns } from '../query/columns'
-import { GEO_UNIT_SEP } from '../query/constants'
+import { GENDER_FACET, GENDER_SUB_PREFIX, GENDER_SUBLEVEL, GEO_UNIT_SEP } from '../query/constants'
 import { buildDrawPlotData, buildPlotData, isScoreRangeView, orderScoreRanges, orderWestToEast, sourceTableIds, type Granularity, type PlotData,
          type ViewParams } from '../query/plotData'
 import { partialPeriods, type PartialPeriod } from '../query/partial'
@@ -44,6 +45,8 @@ export class Explorer {
   years = $state<[number, number]>([2015, 2026])
   displayAs = $state<'absolute' | 'percent'>('absolute')
   topN = $state(10)
+  /** The Gender control: one bar per period, or a male and a female bar (when the view is published by gender). */
+  gender = $state<'total' | 'by'>('total')
   /** The pool's score ranges by draw: see-through dots, or stacked bars (the card's toggle). */
   drawStyle = $state<'dots' | 'bars'>('dots')
 
@@ -70,7 +73,13 @@ export class Explorer {
     ...this.seriesRows.map((r) => r.geo_level).filter((g) => g !== 'National') as GeoLevel[]]))
 
   rankRows = $derived(this.seriesRows.filter((r) => r.geo_level === geoQuery(this.geoLevel)))
-  facets = $derived(uniqueSorted(this.rankRows.map((r) => r.facet).filter((f) => f !== 'Total')))
+  /** This level's Gender breakdown, which the Gender control shows instead of the breakdown menu. */
+  genderRow = $derived(this.rankRows.find((r) => r.facet === GENDER_FACET))
+  /** A breakdown published only inside the gender table (its second level), offered as its own menu entry. */
+  genderSubFacet = $derived(this.genderRow?.has_breakdown_2 && GENDER_SUBLEVEL[this.series]
+    ? GENDER_SUB_PREFIX + GENDER_SUBLEVEL[this.series] : null)
+  facets = $derived([...uniqueSorted(this.rankRows.map((r) => r.facet).filter((f) => f !== 'Total' && f !== GENDER_FACET)),
+    ...(this.genderSubFacet ? [this.genderSubFacet] : [])])
   hasTotal = $derived(this.rankRows.some((r) => r.facet === 'Total'))
   /** "None" (= the Total view) is offered when a Total exists, or when there's nothing else. */
   catChoices = $derived(this.hasTotal || this.facets.length === 0 ? ['none', ...this.facets] : this.facets)
@@ -86,10 +95,18 @@ export class Explorer {
   showGeoUnit = $derived(this.geoLevel !== 'national')
   showBreakdown = $derived(this.geoLevel === 'national' || this.geoUnit !== 'All')
 
+  /** The breakdown in effect: none when the menu is hidden (every place as a category). */
+  private effectiveCat = $derived((this.geoLevel !== 'national' && this.geoUnit === 'All') ? 'none' : this.catLevel)
+  /** The Gender control appears for series published by gender at any level. */
+  showGender = $derived(this.seriesRows.some((r) => r.facet === GENDER_FACET))
+  /** By gender works with no breakdown, or the gender table's own second level, where this level has a gender table. */
+  genderAvailable = $derived(!!this.genderRow && (this.effectiveCat === 'none' || this.effectiveCat === this.genderSubFacet))
+  genderBy = $derived(this.gender === 'by' && this.genderAvailable)
+
   /** The resolved view - app.R: current_scope_raw(). */
   scope = $derived.by((): SummaryRow | null => {
-    const geoReal = this.geoLevel !== 'national'
-    const facet = (geoReal && this.geoUnit === 'All') || this.catLevel === 'none' ? 'Total' : this.catLevel
+    const cat = this.effectiveCat
+    const facet = this.genderBy || cat === this.genderSubFacet ? GENDER_FACET : cat === 'none' ? 'Total' : cat
     return this.rankRows.find((r) => r.facet === facet) ?? null
   })
 
@@ -119,8 +136,9 @@ export class Explorer {
   ])
 
   /** Percentage of a single unbroken bar is always 100% (app.R: setPercentAllowed). */
-  percentAllowed = $derived(this.scope?.measure !== 'level' && !(this.scope?.facet === 'Total' &&
-    (this.geoLevel === 'national' || this.geoUnit !== 'All')))
+  percentAllowed = $derived(this.scope?.measure !== 'level' &&
+    !((this.scope?.facet === 'Total' || (this.genderBy && this.effectiveCat === 'none')) &&
+      (this.geoLevel === 'national' || this.geoUnit !== 'All')))
 
   partitionKey = $derived(this.scope ? `${this.theme}/${this.scope.geo_level}` : '')
   colsReady = $derived(this.cols !== null && this.colsKey === this.partitionKey)
@@ -145,7 +163,7 @@ export class Explorer {
   params = $derived.by((): ViewParams | null => {
     const s = this.scope
     if (!s) return null
-    const breakdown = s.facet !== 'Total'
+    const breakdown = s.facet !== 'Total' && s.facet !== GENDER_FACET
     const drill1 = breakdown && this.drill1Needed && this.drill1 !== 'none' ? this.drill1 : null
     const drill2 = drill1 && this.drill2Needed && this.drill2 !== 'none' ? this.drill2 : null
     return {
@@ -155,13 +173,15 @@ export class Explorer {
       displayAs: this.percentAllowed ? this.displayAs : 'absolute',
       geoUnitPrefix: this.geoLevel !== 'national' && this.geoUnit !== 'All' ? this.geoUnit.split(GEO_UNIT_SEP) : [],
       drill1, drill2,
-      level: s.measure === 'level'
+      level: s.measure === 'level',
+      genderPairs: this.genderBy,
+      genderSub: this.effectiveCat !== 'none' && this.effectiveCat === this.genderSubFacet
     }
   })
 
   /** Every province/territory as its own category: shown west to east rather than by size. */
-  isProvinceView = $derived(this.params?.geoLevel === 'PT' && this.params.facet === 'Total' &&
-    this.params.geoUnitPrefix.length === 0)
+  isProvinceView = $derived(this.params?.geoLevel === 'PT' && this.params.geoUnitPrefix.length === 0 &&
+    (this.params.facet === 'Total' || (!!this.params.genderPairs && !this.params.genderSub)))
 
   plotData = $derived.by((): PlotData | null => {
     const p = this.params
@@ -185,7 +205,8 @@ export class Explorer {
     if (!v || !p) return null
     const same = v.series === p.series && v.facet === p.facet && v.geo_level === p.geoLevel &&
       v.granularity === p.granularity && v.years[0] === p.years[0] && v.years[1] === p.years[1] &&
-      v.top_n === p.topN && v.display_as === p.displayAs && p.geoUnitPrefix.length === 0 && !p.drill1
+      v.top_n === p.topN && v.display_as === p.displayAs && p.geoUnitPrefix.length === 0 && !p.drill1 &&
+      !p.genderPairs && !p.genderSub
     if (!same) return null
     return {
       categoryOrder: v.category_order, periodOrder: v.period_order,
@@ -206,7 +227,9 @@ export class Explorer {
     if (!this.colsReady || !this.scope || !this.params) return { view: [] as string[], series: [] as string[] }
     const p = this.params
     const view = sourceTableIds(this.cols!, this.series, p.facet, p.years)
-    const total = p.facet !== 'Total' && p.drill1 == null ? sourceTableIds(this.cols!, this.series, 'Total', p.years) : []
+    // a paired gender view has no residual, so no Total behind it
+    const total = p.facet !== 'Total' && p.drill1 == null && !p.genderPairs
+      ? sourceTableIds(this.cols!, this.series, 'Total', p.years) : []
     return { view: [...new Set([...view, ...total])], series: sourceTableIds(this.cols!, this.series) }
   })
 
@@ -264,7 +287,7 @@ export class Explorer {
   setCatLevel(cat: string) {
     this.catLevel = cat
     if (this.geoUnit !== 'All') {
-      const facet = cat === 'none' ? 'Total' : cat
+      const facet = cat === 'none' ? 'Total' : cat === this.genderSubFacet ? GENDER_FACET : cat
       if (!this.rankRows.some((r) => r.facet === facet)) this.geoUnit = 'All'
     }
     this.afterScopeChange()
@@ -322,6 +345,7 @@ export class Explorer {
     if (this.drill2 !== 'none') p.set('d2', this.drill2)
     p.set('gran', this.granularity[0])
     p.set('y', `${this.years[0]}-${this.years[1]}`)
+    if (this.gender === 'by') p.set('gs', '1')
     if (this.displayAs === 'percent') p.set('pct', '1')
     if (this.topN !== 10) p.set('n', String(this.topN))
     if (this.scoreDrawView && this.drawStyle === 'bars') p.set('ds', 'bars')
@@ -343,6 +367,8 @@ export class Explorer {
     const u = p.get('u')
     if (u) this.setGeoUnit(u)
     const f = p.get('f')
+    // links from before the Gender control: "broken down by Gender" is now By gender
+    this.gender = p.get('gs') === '1' || f === GENDER_FACET ? 'by' : 'total'
     if (f && this.catChoices.includes(f)) this.setCatLevel(f)
     this.drill1 = p.get('d1') ?? 'none' // checked by validateDrills() once the data is in
     this.drill2 = p.get('d2') ?? 'none'

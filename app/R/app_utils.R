@@ -1,6 +1,7 @@
-# Query + aggregation helpers for app.R. Kept separate from the app file so
-# the aggregation logic (in particular the stock-vs-flow handling) can be
-# reasoned about and tested independently of Shiny reactivity.
+# Query + aggregation helpers: series_facts -> plot data. Written for the
+# retired Shiny app; still sourced by the data pipeline (data-raw/06, 08 and
+# 10) and by 11_export_golden.R, whose golden files pin the web app's
+# TypeScript port (web/src/query/plotData.ts) to this R original.
 
 #' Canonical west-to-east ordering for Canada's provinces and territories,
 #' used for the legend/stack order when the displayed category is a
@@ -12,16 +13,6 @@ PROVINCE_ORDER_WEST_TO_EAST <- c(
   "Newfoundland and Labrador"
 )
 
-#' Fixed colour used for the residual "Other" category, regardless of
-#' which palette is otherwise in use.
-OTHER_COLOR <- "#8c8c8c"
-
-#' Fixed colour for a literal "NA" category (missing/unstated dimension
-#' value in the source data, distinct from the real "Not stated" category
-#' text some tables use) - light grey, lighter than OTHER_COLOR since it
-#' represents missingness rather than a deliberate residual bucket.
-NA_COLOR <- "#d9d9d9"
-
 #' Standard two-letter postal abbreviations, used to disambiguate Census
 #' Division/Subdivision names that recur across provinces (e.g. more than
 #' one "Windsor") - see fetch_leaf_rows().
@@ -32,12 +23,6 @@ PROVINCE_ABBR <- c(
   "Nova Scotia" = "NS", "Newfoundland and Labrador" = "NL",
   "Yukon" = "YT", "Northwest Territories" = "NT", "Nunavut" = "NU"
 )
-
-#' Fixed colour for the "Suppressed Residual" pseudo-category (see
-#' build_plot_data()) - black, so it reads as categorically different from
-#' every real/"Other"/"NA" category rather than just another palette hue;
-#' this segment represents values IRCC/IRB never published at all.
-SUPPRESSED_COLOR <- "#000000"
 
 #' Ordered regex -> geographic-rank lookup, most-specific-first (mirrors
 #' GENERAL_ABBREV's "(CMA)" before bare "Census Metropolitan Area"
@@ -693,22 +678,6 @@ order_categories <- function(cat_totals_desc) {
   }
 
   c(ordered, trailing)
-}
-
-#' Build a name -> colour mapping for a set of ordered category factor
-#' levels: "Other" is always OTHER_COLOR, "NA" is always NA_COLOR, and
-#' "Suppressed Residual" is always SUPPRESSED_COLOR regardless of
-#' position, the rest are drawn from a fixed gradient in level order.
-category_colors <- function(levels_in_order) {
-  non_other <- setdiff(levels_in_order, c("Other", "Suppressed Residual", "NA"))
-  pal <- grDevices::colorRampPalette(
-    c("#0b4f6c", "#1d7874", "#679436", "#a5be00", "#e2c044", "#e58606", "#cc503e")
-  )(length(non_other))
-  colors <- stats::setNames(pal, non_other)
-  if ("Other" %in% levels_in_order) colors[["Other"]] <- OTHER_COLOR
-  if ("NA" %in% levels_in_order) colors[["NA"]] <- NA_COLOR
-  if ("Suppressed Residual" %in% levels_in_order) colors[["Suppressed Residual"]] <- SUPPRESSED_COLOR
-  colors[levels_in_order]
 }
 
 #' `%||%` isn't loaded from any of app.R's libraries here - a tiny local

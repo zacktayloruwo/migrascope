@@ -1,5 +1,5 @@
-// Parity between the TypeScript query layer (src/query/) and the Shiny app's
-// R implementation. Golden files come from data-raw/11_export_golden.R; the
+// Parity between the TypeScript query layer (src/query/) and its R original
+// (app/R/app_utils.R). Golden files come from data-raw/11_export_golden.R; the
 // Parquet partitions come from data-raw/10_export_web.R. Both must be
 // regenerated together after a data refresh.
 

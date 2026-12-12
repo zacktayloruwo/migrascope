@@ -1,5 +1,5 @@
 # Exports everything the static web app (web/) reads, from the same
-# app/data/immigration.duckdb the Shiny app uses, into web/public/data/.
+# pipeline database (app/data/immigration.duckdb), into web/public/data/.
 # See docs/wasm-port-plan.md ("Data export") for the design.
 #
 #  - series_facts/theme=<slug>/geo_level=<lvl>.<hash>.parquet: series_facts
@@ -286,8 +286,7 @@ write_json(list(
   series_facet_fr = as.list(SERIES_FACET_LABELS_FR)
 ), "strings.json")
 
-# About pages, rendered the way app.R renders them (shiny::markdown() is
-# commonmark with GitHub extensions), with the live table count filled in.
+# About pages: commonmark with GitHub extensions, with the live table count filled in.
 # Statistics Canada tables (data-raw/09b_add_statcan_npr.R) aren't in catalog.
 statcan_sources <- if (file.exists("app/data/statcan_sources.csv")) {
   readr::read_csv("app/data/statcan_sources.csv", show_col_types = FALSE, col_types = readr::cols(.default = "c"))

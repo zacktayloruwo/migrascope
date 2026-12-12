@@ -1,4 +1,4 @@
-// TypeScript port of the Shiny app's plot-data pipeline (app/R/app_utils.R):
+// TypeScript port of the R plot-data pipeline (app/R/app_utils.R):
 // fetch_series_rows() -> aggregate_series() -> collapse_to_top_n() + the
 // Suppressed Residual -> order_categories() -> to_percent_of_total(), i.e.
 // build_series_plot_data(). Behaviour, including the awkward edges (missing
@@ -10,7 +10,7 @@
 // helpers below reproduce each where R uses it.
 
 import type { SeriesFactsColumns } from './columns'
-import { GEO_UNIT_SEP, NA_LABEL, ORDINAL_COHORT_REGEX, OTHER, PROVINCE_ABBR, PROVINCE_ORDER_WEST_TO_EAST,
+import { GENDER_PAIR, GEO_UNIT_SEP, NA_LABEL, ORDINAL_COHORT_REGEX, OTHER, PROVINCE_ABBR, PROVINCE_ORDER_WEST_TO_EAST,
          SUPPRESSED_RESIDUAL } from './constants'
 
 /** 'Draw': one bar or point per Express Entry draw, at its date (series_summary.draws). */
@@ -37,11 +37,21 @@ export interface ViewParams {
    * Suppressed Residual, "Other" or percentage. Not in the R app.
    */
   level?: boolean
+  /**
+   * Gender facet views (web only). `genderPairs`: one bar per gender in
+   * GENDER_PAIR for each period, categories as the Total view would have
+   * them (or the second level, with `genderSub`). `genderSub`: the Gender
+   * facet's second level (skill level, age group...) as the categories.
+   */
+  genderPairs?: boolean
+  genderSub?: boolean
 }
 
 export interface PlotRow {
   /** null where the source category is missing (R's NA) - such rows are drawn but not in the legend. */
   category: string | null
+  /** Paired views: which bar of the pair (a GENDER_PAIR value). */
+  group?: string
   period: string
   periodSort: number
   value: number
@@ -53,6 +63,10 @@ export interface PlotData {
   rows: PlotRow[]
   /** Draw views only: each period's draw, for a date axis and the tooltip. */
   draws?: Record<string, DrawInfo>
+  /** Paired views: the bars of each pair, left to right. */
+  groups?: string[]
+  /** Paired views: per period, the count in genders that aren't drawn (another gender, not stated). */
+  ungrouped?: Record<string, number>
 }
 
 /** One Express Entry draw, as data-raw/10 writes it to draws.json. */
@@ -77,6 +91,8 @@ export interface DrawData {
 interface RawRow {
   entity: string
   category: string | null
+  /** genderPairs: the row's gender (breakdown_1). */
+  group?: string | null
   /** series_facts.period_type - "quarter_total"/"year_total" are IRCC's own totals (see selectGrainRows). */
   ptype?: string | null
   year: number
@@ -158,8 +174,13 @@ export function fetchSeriesRows(cols: SeriesFactsColumns, p: ViewParams, facetOv
   const geoCols = [cols.geo_1, cols.geo_2, cols.geo_3]
   const prefix = p.geoUnitPrefix
 
+  // A paired gender view takes its categories as the Total view would; genderSub uses the second level.
+  const pairs = !facetOverride && !!p.genderPairs
+  const sub = !facetOverride && !!p.genderSub
   let categoryOf: (i: number) => string | null
-  if (facet === 'Total') {
+  if (sub) {
+    categoryOf = (i) => cols.breakdown_2[i]
+  } else if (facet === 'Total' || pairs) {
     if (p.geoLevel === 'National' || prefix.length >= p.geoDepth) {
       categoryOf = () => 'Total'
     } else {
@@ -196,10 +217,12 @@ export function fetchSeriesRows(cols: SeriesFactsColumns, p: ViewParams, facetOv
     if (drill2 != null && cols.breakdown_2[i] !== drill2) continue
     // R: drilled in, a row with nothing at the next level isn't part of that breakdown
     if (drill1 != null && categoryOf(i) == null) continue
+    if (sub && categoryOf(i) == null) continue
     out.push({
       entity: [cols.geo_1[i], cols.geo_2[i], cols.geo_3[i], cols.breakdown_1[i], cols.breakdown_2[i],
                cols.breakdown_3[i]].map((x) => x ?? '').join(GEO_UNIT_SEP),
       category: categoryOf(i),
+      ...(pairs ? { group: cols.breakdown_1[i] } : {}),
       ptype: cols.period_type?.[i] ?? null,
       year,
       quarter: cols.period_quarter[i],
@@ -343,6 +366,7 @@ export function toPercentOfTotal(rows: PlotRow[]): PlotRow[] {
  * for (theme, p.geoLevel).
  */
 export function buildPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData {
+  if (p.genderPairs) return buildPairedPlotData(cols, p)
   const agg = aggregateSeries(fetchSeriesRows(cols, p), p.granularity, p.isStock, p.level)
 
   // Suppressed Residual: published series total minus what's visible, only at
@@ -401,6 +425,50 @@ export function buildPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData
   }))
   if (p.displayAs === 'percent' && !p.level) rows = toPercentOfTotal(rows)
   return { categoryOrder, periodOrder, rows }
+}
+
+// ---- gender pairs (not in the R app) ----------------------------------------------------
+
+/**
+ * A paired gender view: each period has a male and a female bar, each
+ * stacked by the same categories. The categories kept (top N) are ranked on
+ * both bars together so the pair shares one legend; genders other than the
+ * pair are summed per period into `ungrouped`. "% of total" is of each bar.
+ * No Suppressed Residual: the gender tables are complete breakdowns.
+ */
+export function buildPairedPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData {
+  const raw = fetchSeriesRows(cols, p)
+  const pair: string[] = [...GENDER_PAIR]
+  const byGroup = pair.map((g) => aggregateSeries(raw.filter((r) => r.group === g), p.granularity, p.isStock))
+  const rest = aggregateSeries(raw.filter((r) => r.group == null || !pair.includes(r.group))
+    .map((r) => ({ ...r, category: 'rest' })), p.granularity, p.isStock)
+  if (byGroup.every((a) => a.length === 0)) return { categoryOrder: [], periodOrder: [], rows: [], groups: pair }
+
+  const totals = categoryTotalsDesc(byGroup.flat())
+  const keep = totals.length <= p.topN ? null : new Set(totals.slice(0, p.topN).map((t) => t.category))
+  const capped = byGroup.map((agg) => keep == null ? agg : groupSum(
+    agg.map((r) => ({ ...r, category: keep.has(r.category) ? r.category : OTHER })),
+    (r) => `${r.category === null ? '\u0000NA' : r.category}\u0001${r.period}`, (r) => ({ ...r }), (r) => r.value))
+
+  const periodSeen = new Map<string, number>()
+  for (const r of capped.flat()) if (!periodSeen.has(r.period)) periodSeen.set(r.period, r.periodSort)
+  const periodOrder = [...periodSeen.entries()].sort((a, b) => a[1] - b[1]).map(([period]) => period)
+  const categoryOrder = orderCategories(categoryTotalsDesc(capped.flat().filter((r) => r.category !== null))
+    .map((t) => t.category as string))
+
+  let rows: PlotRow[] = capped.flatMap((agg, gi) => agg.map((r) => ({
+    category: r.category, group: pair[gi], period: r.period, periodSort: r.periodSort, value: r.value })))
+  if (p.displayAs === 'percent') {
+    const bar = new Map<string, number>()
+    for (const r of rows) bar.set(`${r.group}|${r.period}`, addNa(bar.get(`${r.group}|${r.period}`) ?? 0, r.value))
+    rows = rows.map((r) => {
+      const t = bar.get(`${r.group}|${r.period}`)!
+      return { ...r, value: t > 0 ? (100 * r.value) / t : 0 }
+    })
+  }
+  const ungrouped: Record<string, number> = {}
+  for (const r of rest) if (periodSeen.has(r.period) && r.value > 0) ungrouped[r.period] = r.value
+  return { categoryOrder, periodOrder, rows, groups: pair, ungrouped }
 }
 
 // ---- draw by draw (not in the R app) ----------------------------------------------------

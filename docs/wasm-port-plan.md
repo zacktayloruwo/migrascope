@@ -1,5 +1,7 @@
 # MigraScope: port plan (Shiny → static JS + DuckDB‑WASM + Parquet)
 
+> **Status (December 12, 2026):** the Shiny app has been retired and its UI deleted (`app/app.R`, `app/www/`, `app/rsconnect/`). The R helpers in `app/R/` stay, because the pipeline and the parity tests use them. The old shinyapps.io and Posit Connect Cloud deployments still need to be taken down or redirected (item 6 under open questions).
+
 *Drafted 2026‑10‑18 against branch `feature/bilingual-fr` (commit `60a65b4`).*
 
 ## 1. Why, and what changes

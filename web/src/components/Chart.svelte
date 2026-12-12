@@ -20,7 +20,7 @@
         line = false, drawMode = 'dots' }: {
     data: PlotData; lang: Lang; i18n: I18n; granularity: string; percent: boolean; line?: boolean
     drawMode?: 'dots' | 'bars'
-    /** Period labels with incomplete data (e.g. "2026"): marked with an asterisk above the bar. */
+    /** Period labels with incomplete data (e.g. "2026"): marked with an asterisk under the axis label. */
     partial?: string[]
     /** Display names of categories switched off in the legend (bindable, so the CSV export can skip them). */
     hidden?: Set<string>
@@ -37,7 +37,9 @@
                    '#C2185B', '#7A9A01', '#0E6E8C', '#E89BB0', '#8C6D1F', '#4C5BA8', '#3FB8AF']
   const FIXED: Record<string, string> = { [OTHER]: '#8E96A3', [NA_LABEL]: '#D5D9DF', [SUPPRESSED_RESIDUAL]: '#E3E7EC' }
   const NULL_KEY = '\u0000NA'
-  const PARTIAL_MARKER = '\u0000partial'
+  const PAIR_MARKER = '\u0000pair:'
+  /** "M"/"F" (or "H"/"F" in French): the first letter of the translated gender. */
+  const pairLetter = (g: string) => i18n.category(g, lang).charAt(0).toUpperCase()
 
   /** "2026", "2026 Q3" and "2026-07" all start with the year. */
   const yearOf = (period: string) => period.slice(0, 4)
@@ -113,15 +115,20 @@
    */
   function buildOption(forImage = false) {
     const { periodOrder, rows } = data
-    const fontSize = forImage ? 20 : 12
+    // axis labels at medium weight, so years and values read at a glance
+    const axisFont = { fontSize: forImage ? 19 : 12, fontWeight: 500 as const }
     // Bottom of the stack first; rows with a missing category go at the very bottom.
     const { stackOrder, single, colour, name } = legend
     const periodIndex = new Map(periodOrder.map((p, i) => [p, i]))
     const partialSet = new Set(partial)
     const partialLabel = lang === 'fr' ? 'partiel' : 'partial'
-    const values = new Map(stackOrder.map((c) => [c, new Array<number | null>(periodOrder.length).fill(null)]))
+    // Paired views (data.groups): a stack per group, side by side; keys are `${group}\u0001${category}`.
+    const groups: (string | null)[] = data.groups ?? [null]
+    const sk = (g: string | null, c: string) => (g == null ? c : `${g}\u0001${c}`)
+    const values = new Map(groups.flatMap((g) => stackOrder.map((c) =>
+      [sk(g, c), new Array<number | null>(periodOrder.length).fill(null)] as const)))
     for (const r of rows) {
-      const arr = values.get(r.category ?? NULL_KEY)
+      const arr = values.get(sk(r.group ?? null, r.category ?? NULL_KEY))
       const i = periodIndex.get(r.period)
       if (arr && i !== undefined) arr[i] = (arr[i] ?? 0) + r.value
     }
@@ -133,6 +140,7 @@
     const seriesData = (c: string) => draws
       ? periodOrder.map((period, i) => ({ value: [time(period), values.get(c)![i]], period }))
       : values.get(c)
+    const paired = groups.length > 1
     // Draw views (Express Entry rounds) come two ways:
     //  - dots: one see-through dot per draw, smaller the more draws are in
     //    view (10px for a few dozen, 4px for all of 2015-2026),
@@ -151,11 +159,14 @@
         const y = toValue(pointer[1])
         const shown = stackOrder.filter((c) => !hidden.has(name(c)))
         if (mode === 'bars') {
+          // a paired view: the left or right bar, by which side of the period's centre the pointer is on
+          const centre = paired ? (chart.convertToPixel({ xAxisIndex: 0 }, i) as number) : 0
+          const g = paired ? groups[pointer[0] < centre ? 0 : 1] : null
           let base = 0
           for (const c of shown) {
-            const v = values.get(c)![i] ?? 0
+            const v = values.get(sk(g, c))![i] ?? 0
             if (v <= 0) continue
-            if (y >= base && y < base + v) return c
+            if (y >= base && y < base + v) return sk(g, c)
             base += v
           }
           return null
@@ -185,20 +196,21 @@
         : { left: 8, right: 16, top: 28, bottom: 8, containLabel: true },
       tooltip: forImage ? undefined : {
         trigger: 'axis', axisPointer: { type: draws || dots ? 'line' : 'shadow' }, confine: true,
-        formatter: (items: { seriesName: string; value: number | null; color: string; axisValueLabel: string; dataIndex: number }[]) => {
+        formatter: (items: { seriesName: string; seriesId?: string; value: number | null; color: string; axisValueLabel: string; dataIndex: number }[]) => {
           const index = items[0]?.dataIndex ?? null
           const active = index != null && activeAt ? activeAt(index) : null
           shownIndex = index
           shownActive = active
           const activeName = active == null ? null : name(active)
-          const row = (seriesName: string, color: string, value: number) => {
-            const on = seriesName === activeName
+          const row = (seriesName: string, color: string, value: number, id?: string) => {
+            const on = id !== undefined ? id === active : seriesName === activeName
             return `<div style="display:flex;justify-content:space-between;gap:16px;border-radius:3px;margin:0 -4px;padding:0 4px` +
               (on ? ';background:#E4EAFB;font-weight:700' : '') + `"><span>` +
               `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${color};margin-right:6px"></span>` +
               `${escapeHtml(seriesName)}</span><strong>${fmt(value)}</strong></div>`
           }
-          const shown = items.filter((p) => p.seriesName !== PARTIAL_MARKER && p.value != null && p.value !== 0).reverse()
+          const shown = items.filter((p) => !p.seriesName.startsWith(PAIR_MARKER) &&
+            p.value != null && p.value !== 0).reverse()
           const total = shown.reduce((a, p) => a + (p.value ?? 0), 0)
           const lines = shown.map((p) => row(p.seriesName, p.color, p.value ?? 0))
           if (draws) {
@@ -220,6 +232,20 @@
               row(p.seriesName, p.color, (p as unknown as { data: { value: [number, number] } }).data.value[1])).join('') + (values.length > 1 && !percent && !line ? `<div style="text-align:right">${fmt(total)}</div>` : '')
           }
           const period = items[0]?.axisValueLabel ?? ''
+          if (paired) {
+            // one section per bar of the pair, then the genders not drawn
+            const sections = groups.map((g) => {
+              const inGroup = shown.filter((p) => p.seriesId?.startsWith(`${g}\u0001`))
+              const sum = inGroup.reduce((a, p) => a + (p.value ?? 0), 0)
+              return `<div style="font-weight:700;margin-top:4px">${escapeHtml(i18n.category(g, lang))}` +
+                (!percent && inGroup.length ? ` · ${fmt(sum)}` : '') + '</div>' +
+                inGroup.map((p) => row(p.seriesName, p.color, p.value ?? 0, p.seriesId)).join('')
+            }).join('')
+            const rest = data.ungrouped?.[period]
+            return `<div style="font-weight:700">${escapeHtml(period)}` +
+              (partialSet.has(period) ? ` <span style="font-weight:400">(${partialLabel})</span>` : '') + '</div>' + sections +
+              (rest && !percent ? `<div style="margin-top:4px;color:#5A6577">${escapeHtml(i18n.t('gender_other', lang))}: ${formatNumber(rest, lang)}</div>` : '')
+          }
           const head = `<div style="font-weight:700;margin-bottom:4px">${escapeHtml(period)}` +
             (partialSet.has(period) ? ` <span style="font-weight:400">(${partialLabel})</span>` : '') +
             (shown.length > 1 && !percent && !line ? ` · ${fmt(total)}` : '') + '</div>'
@@ -242,14 +268,18 @@
       // between quarters in the Monthly view.
       xAxis: draws ? [{
         type: 'time',
-        axisLabel: { color: '#3A4558', fontSize, hideOverlap: true },
+        axisLabel: { color: '#3A4558', ...axisFont, hideOverlap: true },
         splitLine: { show: false }
       }] : [
         {
           type: 'category', data: periodOrder,
           axisLabel: {
-            rotate: periodOrder.length > (forImage ? 20 : 12) ? 45 : 0, color: '#3A4558', fontSize,
-            interval: granularity === 'Monthly' ? (i: number) => i % 3 === 0 : 'auto'
+            rotate: periodOrder.length > (forImage ? 20 : 12) ? 45 : 0, color: '#3A4558', ...axisFont,
+            // every label up to 24 periods: the asterisk's two-line label otherwise makes ECharts skip some
+            interval: granularity === 'Monthly' ? (i: number) => i % 3 === 0 : periodOrder.length <= 24 ? 0 : 'auto',
+            // a partial period's asterisk sits under its label
+            formatter: (v: string) => (partialSet.has(v) ? `${v}\n{star|*}` : v),
+            rich: { star: { fontSize: forImage ? 30 : 18, fontWeight: 700, color: '#14213D', lineHeight: forImage ? 26 : 16 } }
           },
           axisTick: { alignWithLabel: true }
         },
@@ -261,19 +291,21 @@
       yAxis: {
         // scores sit far from zero (CRS 300-800), so a line's axis fits its data
         type: 'value', max: percent ? 100 : undefined, scale: line,
-        axisLabel: { color: '#3A4558', fontSize, formatter: (v: number) => (percent ? `${v}%` : formatNumber(v, lang)) },
+        axisLabel: { color: '#3A4558', ...axisFont, formatter: (v: number) => (percent ? `${v}%` : formatNumber(v, lang)) },
         splitLine: { lineStyle: { color: '#E6EAEE' } }
       },
-      series: [...stackOrder.map((c) => ({
+      series: [...groups.flatMap((g, gi) => stackOrder.map((c) => ({
+        id: sk(g, c),
         name: name(c),
         ...(dots
           // dots only (a line series with no line keeps the axis tooltip),
           // see-through so overlapping draws stay readable
           ? { type: 'line', symbol: 'circle', symbolSize: dotSize, showAllSymbol: true, lineStyle: { opacity: 0 } }
           : draws ? { type: 'bar', stack: 'total', barWidth: drawBarWidth }
+          : paired ? { type: 'bar', stack: g, barMaxWidth: forImage ? 56 : 28, barGap: '12%' }
           : { type: 'bar', stack: 'total', barMaxWidth: forImage ? 96 : 48 }),
         emphasis: { focus: 'series', ...(dots ? { itemStyle: { opacity: 1 } } : {}) },
-        data: seriesData(c),
+        data: seriesData(sk(g, c)),
         itemStyle: {
           color: single ? '#2348C4' : colour(c),
           opacity: dots ? 0.55 : undefined,
@@ -282,21 +314,15 @@
             ? { symbol: 'rect', symbolSize: 1, color: '#8E96A3', dashArrayX: [1, 0], dashArrayY: [2, 4], rotation: -Math.PI / 4 }
             : undefined
         }
-      })),
-      // An asterisk above each partial period's bar, at the top of the visible
-      // stack (it moves when categories are hidden via the legend). Not in
-      // the legend; skipped by the tooltip.
-      ...(partialSet.size ? [{
-        name: PARTIAL_MARKER, type: 'scatter', silent: true, z: 10, symbolSize: 0,
-        data: periodOrder.flatMap((period, i) => {
-          if (!partialSet.has(period)) return []
-          const shown = stackOrder.filter((c) => !hidden.has(name(c))).map((c) => values.get(c)![i] ?? 0)
-          // above the bar's stack, or above the highest line
-          const top = line ? Math.max(0, ...shown) : shown.reduce((sum, v) => sum + Math.max(0, v), 0)
-          return [[i, top]]
-        }),
-        label: { show: true, position: 'top', distance: 2, formatter: '*', fontSize: forImage ? 32 : 20, fontWeight: 700, color: '#14213D' }
-      }] : [])
+      }))),
+      // Paired views: a bold M / F above each bar - an empty segment on top of each stack, so the
+      // letter follows the visible top when categories are hidden. Not in the legend or the tooltip.
+      ...(paired ? groups.map((g) => ({
+        name: `${PAIR_MARKER}${g}`, type: 'bar', stack: g, silent: true, barMaxWidth: forImage ? 56 : 28, barGap: '12%',
+        data: periodOrder.map(() => 0), itemStyle: { color: 'transparent' },
+        label: { show: true, position: 'top', distance: 3, formatter: pairLetter(g!), fontSize: forImage ? 22 : 12,
+                 fontWeight: 800, color: '#14213D' }
+      })) : [])
     ]
     }
   }
@@ -345,6 +371,13 @@
 </script>
 
 <div class="chart" bind:this={el}></div>
+{#if data.groups}
+  <p class="pair-key">
+    {#each data.groups as g (g)}
+      <span><strong>{pairLetter(g)}</strong> {i18n.category(g, lang)}</span>
+    {/each}
+  </p>
+{/if}
 {#if !legend.single}
   <ul class="legend" aria-label={lang === 'fr' ? 'Légende (cliquer pour masquer une catégorie)' : 'Legend (click to hide a category)'}>
     {#each legend.items as item (item.key)}
@@ -369,6 +402,8 @@
   .legend button:hover { background: var(--primary-tint); }
   .legend button[aria-pressed='false'] { color: #8A93A2; text-decoration: line-through; }
   .legend button[aria-pressed='false'] .swatch { opacity: 0.35; }
+  .pair-key { margin: 0 0 4px; display: flex; gap: 16px; justify-content: center; font-size: 13px; color: var(--ink-2); }
+  .pair-key > span { display: inline-flex; align-items: center; gap: 6px; }
   .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
   .swatch.hatched { background-image: repeating-linear-gradient(135deg, #8E96A3 0 2px, transparent 2px 6px); }
 </style>

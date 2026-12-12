@@ -27,3 +27,21 @@ export const NA_LABEL = 'NA'
 
 /** R: ORDINAL_COHORT_REGEX - a label naming an ordinal bucket starts with a number. */
 export const ORDINAL_COHORT_REGEX = /^\s*(\d+)/
+
+/** The gender breakdown, shown through the Gender control rather than the breakdown menu (web only). */
+export const GENDER_FACET = 'Gender'
+/** The two gender categories drawn as a pair of bars; any others are counted, not drawn. */
+export const GENDER_PAIR = ['Male', 'Female'] as const
+/**
+ * Breakdowns IRCC publishes only inside its gender tables (the Gender
+ * facet's second level), offered in the breakdown menu as their own entry.
+ * Keyed by series; the value is the menu label, a facet name with a French
+ * translation in strings.json.
+ */
+export const GENDER_SUBLEVEL: Record<string, string> = {
+  'All permits (Year became effective)': 'Skill Level',
+  'Permits for humanitarian and compassionate purposes (Year became effective)': 'Age Group',
+  'Adoptions via PR': 'Country of Citizenship'
+}
+/** Prefix of the breakdown menu's value for a GENDER_SUBLEVEL entry ("Gender/Skill Level"). */
+export const GENDER_SUB_PREFIX = 'Gender/'

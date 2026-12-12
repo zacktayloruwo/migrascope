@@ -1,5 +1,5 @@
 # Load every tidy long table in data/processed/ into a DuckDB database
-# (data/immigration.duckdb) for the Shiny app to query: a unified `facts`
+# (app/data/immigration.duckdb) for the rest of the pipeline: a unified `facts`
 # table (see R/duckdb_utils.R for the normalization) plus a `catalog` table
 # describing each table's dimensions and available temporal granularities.
 #
@@ -108,7 +108,7 @@ results <- purrr::compact(results)
 # in the catalog are genuinely different series (stock vs flow, population/
 # program subset, or a distinct externally-normalized metric like
 # "Percentage of French Speaking..." tables) and must stay independently
-# selectable - see the Shiny app's derive_series_label()/
+# selectable - see derive_series_label()/
 # build_theme_dimension_map() (app/R/app_utils.R).
 #
 # One recurring genuine-duplicate pattern: a source workbook's *sheet* that
@@ -189,10 +189,8 @@ catalog <- purrr::map(results, "catalog_row") |> bind_rows()
 
 cli::cli_alert_success("{nrow(catalog)} tables normalized, {format(nrow(facts), big.mark = ',')} total rows")
 
-# Written straight into app/data/ (not data/) - that directory is the
-# self-contained Shiny app bundle deployed to shinyapps.io, so its data
-# inputs live there rather than being copied over from a top-level data/
-# as a separate step.
+# Written into app/data/ (not data/), where the retired Shiny app read it;
+# the rest of the pipeline expects it there.
 db_path <- "app/data/immigration.duckdb"
 fs::dir_create("app/data")
 if (fs::file_exists(db_path)) fs::file_delete(db_path)

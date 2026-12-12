@@ -1,6 +1,6 @@
 # Canadian Immigration Statistics
 
-Pulls IRCC's monthly "Open Data" cumulative update tables (permanent and temporary migrant admissions) and IRB refugee-decision tables from open.canada.ca, loads them into DuckDB, and serves them through a Shiny app with a longitudinal bar chart per dataset.
+Pulls IRCC's monthly "Open Data" cumulative update tables (permanent and temporary migrant admissions) and IRB refugee-decision tables from open.canada.ca, loads them into DuckDB, and publishes them through MigraScope, a static web app (`web/`) with a longitudinal bar chart per series.
 
 ## Datasets tracked
 
@@ -57,7 +57,7 @@ Immigration and Refugee Board (IRB) datasets (`R/ingest_utils.R`, `irb_datasets`
     - Also copies `data-raw/manifest.csv` to `app/data/source_manifest.csv`
       - the app's source-citation feature (below) reads that copy rather than reaching into `data-raw/` at runtime, keeping `app/` self-contained.
 
-7.  **`data-raw/06_build_label_lookups.R`** — (re)generates `app/data/label_overrides.xlsx`, one hand-editable Excel Table covering both overrides: one row per `table_id` (a `Series (custom)` cell, overriding `derive_series_label()`'s guess for that one table) plus one additional row per non-geographic breakdown level that table has (a `Breakdown item (custom)` cell, keyed by `(table_id, Breakdown item (auto))` so the *same* raw label can be corrected differently in different tables - not one global rename). Also includes a read-only `Source table title` column (the same full citation title `07` computes) so an editor can tell which real source table an opaque `table_id` corresponds to. Unlike the old two-file version, this script doesn't just write an editable reference file for app.R to read at startup - it **bakes** the resolved (custom-if-present-else-auto) values straight into `app/data/immigration.duckdb`'s `catalog` table (a `series_label` column, and the corrected `level_N_label` cell(s)), so corrections are applied at database-creation time, not live in the app. Hand edits survive a re-run (matched by `table_id` / `(table_id, Breakdown item (auto))` respectively). Must run after `05_build_duckdb.R`, not standalone - see the script's header comment.
+7.  **`data-raw/06_build_label_lookups.R`** — (re)generates `app/data/label_overrides.xlsx`, one hand-editable Excel Table covering both overrides: one row per `table_id` (a `Series (custom)` cell, overriding `derive_series_label()`'s guess for that one table) plus one additional row per non-geographic breakdown level that table has (a `Breakdown item (custom)` cell, keyed by `(table_id, Breakdown item (auto))` so the *same* raw label can be corrected differently in different tables - not one global rename). Also includes a read-only `Source table title` column (the same full citation title `07` computes) so an editor can tell which real source table an opaque `table_id` corresponds to. Unlike the old two-file version, this script doesn't just write an editable reference file - it **bakes** the resolved (custom-if-present-else-auto) values straight into `app/data/immigration.duckdb`'s `catalog` table (a `series_label` column, and the corrected `level_N_label` cell(s)), so corrections are applied at database-creation time. Hand edits survive a re-run (matched by `table_id` / `(table_id, Breakdown item (auto))` respectively). Must run after `05_build_duckdb.R`, not standalone - see the script's header comment.
 
 8.  **`data-raw/07_build_series_reference.R`** — (re)generates `reports/series_reference.xlsx`, a read-only reference table of every Series the app can show: one row per (Series × Geographic Aggregation level × Temporal Aggregation level), with that Series' Theme, available Breakdown items, and the full source table title exactly as it appears in the app's own citation (not `catalog$table_title`, which can carry an internal multi-sheet suffix the citation doesn't show). Reads straight from `catalog` (already reflecting `06`'s baked-in overrides), same as the app - it's a snapshot of what a user actually sees, not consumed by the app itself, just a standalone report for humans.
 
@@ -97,45 +97,38 @@ quarto render reports/data_quality_report.qmd --to pdf
 
 ## Running the app
 
-The app lives entirely under `app/` - a self-contained bundle with its own `app.R`, `R/`, `www/`, `ABOUT.md`, and `data/` (a copy of the data-prep pipeline's output: `immigration.duckdb` and `source_manifest.csv` - `immigration.duckdb`'s `catalog` table already has every hand-typed name correction baked in, so the app doesn't read `label_overrides.xlsx` at all). It doesn't read anything from outside `app/` at runtime, on purpose - see "Layout" and "Deploying to shinyapps.io" below.
+MigraScope is a static Svelte + TypeScript app in `web/` that reads Parquet and JSON files exported by `data-raw/10_export_web.R` into `web/public/data/` and does all querying in the browser (`web/src/query/`). It has no server: GitHub Pages serves the built files.
 
-``` r
-shiny::runApp("app")
+``` sh
+cd web
+npm ci          # once
+npm run dev     # dev server on http://localhost:5173
+npm test        # parity tests against the R helpers' golden files (data-raw/11_export_golden.R)
+npm run build   # type-check and build to web/dist
 ```
 
-The top bar has two buttons: **About** swaps the main panel for a rendered copy of `app/ABOUT.md` (a user-facing description of the app and its data, as opposed to this developer-facing README), and **Visualize** swaps back to the chart. Both panels stay mounted in the DOM the whole time (`bslib::navset_hidden()`, switched via `bslib::nav_select()`) so returning to the chart doesn't lose or recompute the current selection.
+`.claude/launch.json` defines `web-dev` (port 5173) and `web-preview` (the built app, port 4173) configs for an IDE's preview tooling.
 
-A **Theme** pulldown at the top of the sidebar selects the dataset - the `temporary_workers` ingest dataset is split into two themes, International Mobility Program and Temporary Foreign Worker Program (`app/R/app_utils.R::split_temporary_workers()`), since those are two distinct programs users generally want to look at separately. The rest of the sidebar reacts to the selected theme:
-
-- **Data table** — which specific breakdown to view (e.g. "by Province and Gender"), from the selected theme's tables in the catalog.
-- **Temporal aggregation** — Monthly / Quarterly / Annual, limited to what the selected table actually supports (most annual-only tables, like the IRB ones or "on December 31st" snapshots, only offer Annual).
-- **Category breakdown** — "Total (no breakdown)" or one of the table's nested levels (e.g. Province, or Province \> Immigration Category). Always computed from the finest-grain leaf rows (never from published subtotal rows, which don't exist at every level for every table) so any level can be chosen freely.
-- **Max categories shown** — folds all but the top N categories (by total value) into "Other" so a level with hundreds of distinct values (e.g. countries, census subdivisions) stays readable.
-
-For "stock" tables (e.g. "with a valid permit" snapshots - see the data quality report), Quarterly/Annual views show the latest available month's value *per leaf entity, summed up to the display category* - not a sum of months, which would overcount. The chart title flags these tables explicitly. See `app/R/app_utils.R::aggregate_series()`.
-
-The bottom of the plot card cites the displayed table's original CKAN resource(s): publishing agency (IRCC or IRB), a link to the source Excel/CSV file with the date CKAN last reported it modified ("last updated" - `last_modified_ckan`, straight from `app/data/source_manifest.csv` - a copy of `data-raw/manifest.csv`, the same field the download pipeline uses to detect changed resources), and a link to its Open Government Portal dataset page. A trailing "Last accessed" date is just `Sys.Date()` at render time - when the citation was generated, not when the local data snapshot was downloaded (that's `data-raw/download_log.csv`, per the Refreshing section below). Built from `app/data/source_manifest.csv` at startup, joined to the displayed table via the hash prefix in its `table_id` (`app/R/app_utils.R::extract_table_hash()` / `build_source_lookup()`). The merged Refugees table has no single source resource of its own, so it cites both of its sibling tables' resources instead (`app/app.R`'s `table_citation_ui()`).
-
-`.claude/launch.json` defines a `shiny-app` preview config (`shiny::runApp('app', port = 8931)`) for use with an IDE's preview/dev-server tooling.
+The earlier Shiny app (`app/app.R`) has been retired and deleted. Its query helpers survive in `app/R/app_utils.R`: the pipeline still sources them, and `11_export_golden.R` uses them to pin the web app's TypeScript port to the R original. `app/R/i18n.R` holds the English/French interface strings that `10_export_web.R` writes to `strings.json`, and `app/ABOUT*.md` are the About page sources.
 
 ## Refreshing
 
-IRCC republishes its files roughly monthly; IRB republishes `rpd_decisions` roughly quarterly (`rpd_1997_2021` is a static one-off, it won't change). To pick up the latest data (and any newly-added tables), just re-run the scripts above in order — `01_build_manifest.R` re-derives the table list from the live CKAN API in case a new breakdown was added, `02_download_data.R` skips resources whose CKAN timestamp hasn't changed (and hash-compares anything it does fetch), `03_process_tables.R` reprocesses everything (cheap - a few minutes for all tables), `04_validate_tables.R` re-runs the consistency checks (the slowest step - several minutes, dominated by a handful of tables with 500k+ rows), `05_build_duckdb.R` rebuilds the app's database (a couple of minutes), `06_build_label_lookups.R` refreshes `label_overrides.xlsx` - adding rows for any newly-added table/breakdown without touching hand-edited "(custom)" values for existing ones - *and* bakes the resolved values back into `immigration.duckdb`'s `catalog` table, `07_build_series_reference.R` regenerates the `reports/series_reference.xlsx` snapshot from that same `catalog`, and `08_build_series_facts.R` rebuilds `series_facts` - the deduplicated table the app actually reads - from `catalog`/`facts`. The running Shiny app picks up a rebuilt `app/data/immigration.duckdb` on its next restart (it opens one read-only connection at startup, and only ever queries `series_facts`) - `label_overrides.xlsx` isn't read by the app at all, and `series_reference.xlsx` is a standalone report, not read by the app either.
+IRCC republishes its files roughly monthly; IRB republishes `rpd_decisions` roughly quarterly (`rpd_1997_2021` is a static one-off, it won't change). To pick up the latest data (and any newly-added tables), just re-run the scripts above in order — `01_build_manifest.R` re-derives the table list from the live CKAN API in case a new breakdown was added, `02_download_data.R` skips resources whose CKAN timestamp hasn't changed (and hash-compares anything it does fetch), `03_process_tables.R` reprocesses everything (cheap - a few minutes for all tables), `04_validate_tables.R` re-runs the consistency checks (the slowest step - several minutes, dominated by a handful of tables with 500k+ rows), `05_build_duckdb.R` rebuilds the app's database (a couple of minutes), `06_build_label_lookups.R` refreshes `label_overrides.xlsx` - adding rows for any newly-added table/breakdown without touching hand-edited "(custom)" values for existing ones - *and* bakes the resolved values back into `immigration.duckdb`'s `catalog` table, `07_build_series_reference.R` regenerates the `reports/series_reference.xlsx` snapshot from that same `catalog`, and `08_build_series_facts.R` rebuilds `series_facts` - the deduplicated table the web export reads - from `catalog`/`facts`. Then run `09b`–`09e`, `10_export_web.R` and `11_export_golden.R` (see "Deploying") so the web app's exported files pick up the rebuilt database. `series_reference.xlsx` is a standalone report, not read by the web app.
 
 ## Layout
 
-The repo is split into two independent halves: a **data-prep pipeline** (everything below except `app/`) that turns IRCC/IRB open data into a DuckDB database, and a **Shiny app** (`app/`) that only ever reads that database plus two small derived files. The app doesn't `source()` or read anything from outside `app/` - that split exists so `app/` alone can be deployed to shinyapps.io without dragging along raw downloads, processing scripts, or validation caches (see "Deploying to shinyapps.io" below).
+The repo has two halves: a **data-prep pipeline** (`R/`, `data-raw/`) that turns IRCC/IRB open data into a DuckDB database and exports it for the web, and the **web app** (`web/`), which reads only the exported files in `web/public/data/`.
 
 ```         
-app/                                    # self-contained Shiny app bundle - deploy THIS directory
-app/app.R                               # Shiny app
-app/ABOUT.md                            # user-facing "About" content, rendered in-app via the About button
-app/www/custom.css                      # text styling for every labelled element in the app (linked from app.R's <head>)
-app/R/app_utils.R                       # app query/aggregation helpers (series_facts -> plot data); also sourced by data-raw/06 and 08 for shared pipeline helpers (derive_theme_dimension_map(), table_geo_subtotals(), etc.)
-app/data/immigration.duckdb             # app database, gitignored (regenerate via 05_build_duckdb.R -> 06_build_label_lookups.R -> 08_build_series_facts.R) - the app only ever queries `series_facts`, the deduplicated table 08 builds; `facts`/`catalog` are the raw layer underneath it
-app/data/label_overrides.xlsx           # editable Series/Breakdown item name overrides (see data-raw/06_build_label_lookups.R) - tracked in git, hand edits preserved on regen, NOT read by the app (baked into immigration.duckdb's catalog table instead)
-app/data/source_manifest.csv            # copy of data-raw/manifest.csv, for the in-app source citation - tracked in git, regenerated by data-raw/05
-.claude/launch.json                     # preview/dev-server config for app/app.R
+app/R/app_utils.R                       # query/aggregation helpers (series_facts -> plot data), sourced by data-raw/06, 08, 10 and 11
+app/R/i18n.R                            # English/French interface strings and series/facet translations (exported to strings.json by data-raw/10)
+app/ABOUT.md, app/ABOUT_fr.md           # user-facing About page sources (rendered to about_*.html by data-raw/10)
+app/data/immigration.duckdb             # pipeline database, gitignored (regenerate via 05_build_duckdb.R -> 06_build_label_lookups.R -> 08_build_series_facts.R) - the export reads `series_facts`, the deduplicated table 08 builds; `facts`/`catalog` are the raw layer underneath it
+app/data/label_overrides.xlsx           # editable Series/Breakdown item name overrides (see data-raw/06_build_label_lookups.R) - tracked in git, hand edits preserved on regen, baked into immigration.duckdb's catalog table
+app/data/source_manifest.csv            # copy of data-raw/manifest.csv, for source citations - tracked in git, regenerated by data-raw/05
+web/                                    # MigraScope web app (Svelte + TypeScript); web/public/data is the exported data
+.github/workflows/pages.yml             # tests, builds and publishes web/ to GitHub Pages on every push to main
+.claude/launch.json                     # preview/dev-server configs for web/
 R/ingest_utils.R                        # manifest-building + dataset-discovery helpers
 R/process_utils.R                       # raw-file -> tidy long/wide parsing helpers
 R/validate_utils.R                      # internal-consistency check helpers
@@ -148,21 +141,15 @@ data-raw/validation_period_results.*    # column-wise (within-row) check results
 data-raw/validation_row_results.*       # row-wise (within-period) check results - gitignored, same reason
 data-raw/refugees_merge_overlap_check.csv # rpd_decisions vs rpd_1997_2021 outcome totals for their overlap years (05_build_duckdb.R)
 data-raw/downloads/                     # raw Excel/CSV files, gitignored (regenerate via the scripts above)
-data/processed/<dataset>/               # tidy long + wide CSVs, gitignored (regenerate via 03_process_tables.R) - a data-prep intermediate, not read by the app
+data/processed/<dataset>/               # tidy long + wide CSVs, gitignored (regenerate via 03_process_tables.R) - a data-prep intermediate
 reports/data_quality_report.qmd         # validation report source
 reports/data_quality_report.pdf         # rendered report (regenerate via quarto render)
 reports/series_reference.xlsx           # every Series' Theme/Breakdown items/Geographic+Temporal Aggregation/citation title (regenerate via data-raw/07_build_series_reference.R) - not read by the app
 ```
 
-## Deploying to shinyapps.io
+## Deploying
 
-Because `app/` is self-contained, deployment is just pointing `rsconnect` at that one directory instead of the repo root:
-
-``` r
-rsconnect::deployApp("app")
-```
-
-This uploads only `app/app.R`, `app/R/`, `app/www/`, `app/ABOUT.md`, and `app/data/` - none of the data-prep scripts, raw downloads, or validation artifacts. Run the "Refreshing" steps above and re-deploy whenever the underlying data changes; the deployed app doesn't fetch anything live.
+Pushing to `main` deploys: `.github/workflows/pages.yml` runs the parity tests, type-checks and builds `web/`, and publishes it to GitHub Pages. The data files in `web/public/data` and the golden files in `web/tests/golden` are committed, because they're built locally from a database that isn't in git. So after a refresh, run `10_export_web.R` and `11_export_golden.R`, then commit and push.
 
 ## Known limitations / next steps
 
