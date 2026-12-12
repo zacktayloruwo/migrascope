@@ -268,7 +268,18 @@ MAX_BREAKDOWN_LEVELS <- 3
 #' tables' annual columns count everyone holding a permit at any point in
 #' the year, roughly twice the December 31 figure - so stock tables keep
 #' their monthly rows alone.
-period_rows <- function(query, con, table_id, has_month, is_stock = FALSE) {
+#'
+#' `grain` "quarter" or "year" instead reads IRCC's own quarter or year
+#' total columns ("Q1 Total", "2023 Total"), which in the temporary
+#' resident tables count each person once however many permits they had in
+#' the period, unlike a sum of months (UNIQUE_PERSON_THEMES in
+#' data-raw/08_build_series_facts.R).
+period_rows <- function(query, con, table_id, has_month, is_stock = FALSE, grain = "finest") {
+  if (identical(grain, "quarter")) return(query |> dplyr::filter(.data$period_type == "quarter_total"))
+  if (identical(grain, "year")) {
+    return(query |> dplyr::filter(.data$period_type == "other", is.na(.data$period_quarter),
+                                  is.na(.data$period_month), dplyr::sql("period_label LIKE '% Total'")))
+  }
   if (!isTRUE(has_month)) return(query |> dplyr::filter(.data$period_type == "year"))
   if (isTRUE(is_stock)) return(query |> dplyr::filter(.data$period_type == "month"))
   month_years <- dplyr::tbl(con, "facts") |>
@@ -279,7 +290,7 @@ period_rows <- function(query, con, table_id, has_month, is_stock = FALSE) {
                            (.data$period_type == "year" & !(.data$period_year %in% !!month_years)))
 }
 
-table_geo_subtotals <- function(con, table_id, geo_level_idx, has_month, is_stock = FALSE) {
+table_geo_subtotals <- function(con, table_id, geo_level_idx, has_month, is_stock = FALSE, grain = "finest") {
   row_level_needed <- max(geo_level_idx, 1)
   geo_cols <- if (geo_level_idx >= 1) paste0("level_", seq_len(geo_level_idx)) else character(0)
 
@@ -288,7 +299,7 @@ table_geo_subtotals <- function(con, table_id, geo_level_idx, has_month, is_stoc
       .data$table_id == !!table_id,
       .data$row_level == !!row_level_needed
     ) |>
-    period_rows(con, table_id, has_month, is_stock)
+    period_rows(con, table_id, has_month, is_stock, grain)
   # row_level == geo_level_idx also matches the grand-total row itself
   # (level_1 IS NA, always sits at row_level 1) whenever geo_level_idx is
   # 1 - excluded here, not just for the geo_level_idx == 0 grand-total
@@ -397,7 +408,7 @@ really_filler_levels <- function(cl, con, table_id) {
 #' MAX_BREAKDOWN_LEVELS are summed away into `breakdown_3` rather than
 #' silently dropped.
 table_facet_leaf_rows <- function(con, table_id, n_levels, geo_positions, facet_positions, has_month,
-                                  is_stock = FALSE) {
+                                  is_stock = FALSE, grain = "finest") {
   # paste0() recycles a zero-length argument as "" instead of returning
   # character(0) when the other argument is non-empty (here, the constant
   # "level_" prefix) - explicit length checks avoid a bogus single "level_"
@@ -408,7 +419,7 @@ table_facet_leaf_rows <- function(con, table_id, n_levels, geo_positions, facet_
   breakdown_src_cols <- if (n_breakdown > 0) paste0("level_", facet_positions) else character(0)
 
   d <- true_leaf_rows(con, table_id, n_levels) |>
-    period_rows(con, table_id, has_month, is_stock) |>
+    period_rows(con, table_id, has_month, is_stock, grain) |>
     dplyr::select(dplyr::all_of(c(geo_cols, breakdown_src_cols)), "period_year", "period_quarter",
                    "period_month", "value") |>
     dplyr::collect()
@@ -519,8 +530,33 @@ table_facet_leaf_rows <- function(con, table_id, n_levels, geo_positions, facet_
 #' and only then summed up to the display category. Resolving "latest
 #' month" directly on the category would keep just one entity per category
 #' and silently discard the rest.
+#' Which rows of a view represent each period at this granularity. Rows
+#' with period_type "quarter_total" or "year_total" are IRCC's own quarter
+#' and year totals for the temporary resident themes, which count each
+#' person once (data-raw/08_build_series_facts.R, UNIQUE_PERSON_THEMES):
+#' the Quarterly view uses a quarter's total, and the Annual view a year's,
+#' wherever one exists, instead of summing its months; Monthly never uses
+#' them. Rows without a period_type (older callers) are taken as before.
+select_grain_rows <- function(raw, granularity) {
+  if (!"period_type" %in% names(raw)) return(raw)
+  pt <- dplyr::coalesce(raw$period_type, "")
+  if (granularity == "Monthly") return(raw[!pt %in% c("quarter_total", "year_total"), , drop = FALSE])
+  if (granularity == "Quarterly" && "period_quarter" %in% names(raw) && !all(is.na(raw$period_quarter))) {
+    raw <- raw[pt != "year_total", , drop = FALSE]
+    pt <- pt[pt != "year_total"]
+    qkey <- paste(raw$period_year, raw$period_quarter)
+    has_total <- qkey %in% qkey[pt == "quarter_total"]
+    return(raw[(has_total & pt == "quarter_total") | (!has_total & pt != "quarter_total"), , drop = FALSE])
+  }
+  raw <- raw[pt != "quarter_total", , drop = FALSE]
+  pt <- pt[pt != "quarter_total"]
+  has_total <- raw$period_year %in% raw$period_year[pt == "year_total"]
+  raw[(has_total & pt == "year_total") | (!has_total & pt != "year_total"), , drop = FALSE]
+}
+
 aggregate_series <- function(raw, granularity, is_stock) {
   if (nrow(raw) == 0) return(raw)
+  raw <- select_grain_rows(raw, granularity)
 
   if (granularity == "Monthly") {
     out <- raw |>
@@ -927,7 +963,7 @@ build_theme_dimension_map <- function(catalog) {
 
     data.frame(
       dataset = row$dataset, table_id = row$table_id, table_title = row$table_title,
-      n_levels = row$n_levels, has_month = row$has_month, is_stock = row$is_stock,
+      n_levels = row$n_levels, has_month = row$has_month, has_quarter = isTRUE(row$has_quarter), is_stock = row$is_stock,
       min_year = row$min_year, max_year = row$max_year,
       geo_ranks = I(list(unique(stats::na.omit(cl$geo_rank)))),
       categories = I(list(unique(cat_rows$label_normalized))),
@@ -1218,7 +1254,7 @@ fetch_series_rows <- function(con, theme, series, facet, geo_level, geo_depth, y
 
   d <- q |>
     dplyr::select("geo_1", "geo_2", "geo_3", "breakdown_1", "breakdown_2", "breakdown_3",
-                   "period_year", "period_quarter", "period_month", "value") |>
+                   "period_type", "period_year", "period_quarter", "period_month", "value") |>
     dplyr::collect()
   if (nrow(d) == 0) return(d[0, ])
 
@@ -1250,7 +1286,7 @@ fetch_series_rows <- function(con, theme, series, facet, geo_level, geo_depth, y
   # split by immigration category - so it's left out rather than shown as NA.
   if (!is.null(drill_1)) d <- d[!is.na(d$category), , drop = FALSE]
 
-  d[c("entity_id", "category", "period_year", "period_quarter", "period_month", "value")]
+  d[c("entity_id", "category", "period_type", "period_year", "period_quarter", "period_month", "value")]
 }
 
 #' The canonical "published total" for this same (theme, series, geo_level,
@@ -1266,7 +1302,7 @@ fetch_series_published_total <- function(con, theme, series, geo_level, geo_dept
   d <- fetch_series_rows(con, theme, series, "Total", geo_level, geo_depth, year_range, geo_unit_prefix)
   if (nrow(d) == 0) return(NULL)
   d |>
-    dplyr::group_by(.data$period_year, .data$period_quarter, .data$period_month) |>
+    dplyr::group_by(.data$period_type, .data$period_year, .data$period_quarter, .data$period_month) |>
     dplyr::summarise(value = sum(.data$value, na.rm = TRUE), .groups = "drop")
 }
 

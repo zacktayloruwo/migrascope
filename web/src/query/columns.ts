@@ -22,10 +22,12 @@ export interface SeriesFactsColumns {
   period_month: (number | null)[]
   value: (number | null)[]
   source_table_id: (string | null)[]
+  /** "month", "year", or IRCC's own "quarter_total" / "year_total" (people counted once per period). */
+  period_type?: (string | null)[]
 }
 
 const STRING_COLUMNS = ['series', 'facet', 'breakdown_1', 'breakdown_2', 'breakdown_3',
-  'geo_1', 'geo_2', 'geo_3', 'source_table_id'] as const
+  'geo_1', 'geo_2', 'geo_3', 'source_table_id', 'period_type'] as const
 const NUMBER_COLUMNS = ['period_year', 'period_quarter', 'period_month', 'value'] as const
 const COLUMNS = [...STRING_COLUMNS, ...NUMBER_COLUMNS]
 

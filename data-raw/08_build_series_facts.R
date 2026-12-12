@@ -304,7 +304,7 @@ sum_out_non_geo_levels <- function(d, cl, idx) {
     summarise(value = if (all(is.na(.data$value))) NA_real_ else sum(.data$value, na.rm = TRUE), .groups = "drop")
 }
 
-build_total_rows <- function(members, geo_rank, geo_level_idx_lookup) {
+build_total_rows <- function(members, geo_rank, geo_level_idx_lookup, grain = "finest") {
   # geo_rank is "National" (geo_level_idx 0, every member qualifies) or one
   # of PT/CMA/CD/CSD (only members whose own geo_ranks include it)
   pieces <- lapply(seq_len(nrow(members)), function(i) {
@@ -315,7 +315,7 @@ build_total_rows <- function(members, geo_rank, geo_level_idx_lookup) {
       if (!(geo_rank %in% unlist(m$geo_ranks))) return(NULL)
       idx <- geo_level_idx_lookup(m$classification[[1]], geo_rank)
     }
-    d <- table_geo_subtotals(con, m$table_id, idx, m$has_month, isTRUE(m$is_stock))
+    d <- table_geo_subtotals(con, m$table_id, idx, m$has_month, isTRUE(m$is_stock), grain)
     if (nrow(d) == 0) return(NULL)
     d <- sum_out_non_geo_levels(d, m$classification[[1]], idx)
     d$source_table_id <- m$table_id
@@ -419,7 +419,7 @@ roll_up_facet_geo <- function(d) {
   bind_rows(purrr::compact(out))
 }
 
-build_facet_rows <- function(members) {
+build_facet_rows <- function(members, grain = "finest") {
   shapes <- lapply(seq_len(nrow(members)), function(i) {
     table_shape(members$classification[[i]], con, members$table_id[i])
   })
@@ -435,7 +435,7 @@ build_facet_rows <- function(members) {
       m <- members[i, ]
       s <- shapes[[i]]
       d <- table_facet_leaf_rows(con, m$table_id, m$n_levels, s$geo_positions, s$facet_positions, m$has_month,
-                                 isTRUE(m$is_stock))
+                                 isTRUE(m$is_stock), grain)
       if (nrow(d) == 0) return(NULL)
       if (s$n_facet_levels > MAX_BREAKDOWN_LEVELS) {
         cli::cli_alert_warning("{m$table_id}: facet '{fname}' has {s$n_facet_levels} levels, capping at {MAX_BREAKDOWN_LEVELS}")
@@ -481,18 +481,56 @@ cli::cli_h1("Building series_facts")
 # series text still needs its own (theme, "") group like any other
 all_series <- unique(dim_map[, c("dataset", "series_label")])
 
+# The temporary resident tables count people, not permits: someone whose
+# permits were signed in two different months is in both months, so a sum
+# of months overstates a quarter or year (by about 3% a year for study
+# permits). IRCC's own quarter and year total columns count each person once,
+# so for these themes they are kept too, as period_type "quarter_total" and
+# "year_total", and the Quarterly and Annual views use them instead of
+# summing months (aggregate_series() in app/R/app_utils.R, aggregateSeries()
+# in web/src/query/plotData.ts). Every other theme counts events (claims,
+# admissions, invitations), whose months add up to IRCC's totals exactly.
+UNIQUE_PERSON_THEMES <- c("study_permit_holders", "temporary_workers_imp", "temporary_workers_tfwp")
+GRAIN_PERIOD_TYPE <- c(quarter = "quarter_total", year = "year_total")
+
 results <- purrr::pmap(all_series, function(dataset, series_label) {
   members <- dim_map[dim_map$dataset == dataset & dim_map$series_label == series_label, , drop = FALSE]
 
   geo_ranks_present <- unique(unlist(members$geo_ranks))
-  total_rows <- lapply(c("National", intersect(GEO_RANKS_ORDER, geo_ranks_present)), function(gr) {
-    build_total_rows(members, gr, geo_level_idx_lookup)
-  })
-  total_rows <- bind_rows(purrr::compact(total_rows))
-
-  facet_rows <- build_facet_rows(members)
-
-  out <- bind_rows(total_rows, facet_rows)
+  build_grain <- function(mem, grain) {
+    total_rows <- lapply(c("National", intersect(GEO_RANKS_ORDER, geo_ranks_present)), function(gr) {
+      build_total_rows(mem, gr, geo_level_idx_lookup, grain)
+    })
+    out <- bind_rows(bind_rows(purrr::compact(total_rows)), build_facet_rows(mem, grain))
+    if (nrow(out) > 0) out$period_type <- if (grain == "finest") NA_character_ else GRAIN_PERIOD_TYPE[[grain]]
+    out
+  }
+  out <- build_grain(members, "finest")
+  # monthly flow tables only: a stock table's totals aren't year-end
+  # snapshots, and an annual-only table has no months to replace
+  is_flow_monthly <- vapply(members$has_month, isTRUE, logical(1)) & !vapply(members$is_stock, isTRUE, logical(1))
+  has_totals <- vapply(members$has_quarter, isTRUE, logical(1))
+  flow_monthly <- members[is_flow_monthly & has_totals, , drop = FALSE]
+  if (dataset %in% UNIQUE_PERSON_THEMES && nrow(flow_monthly) > 0) {
+    grain_rows <- bind_rows(build_grain(flow_monthly, "quarter"), build_grain(flow_monthly, "year"))
+    # Some tables are published month by month only, with no quarter or year
+    # totals (e.g. temporary_workers/520ac8e1, IMP by province and program).
+    # Where one supplies a breakdown's monthly figures, that breakdown's
+    # totals would come from a coarser, more suppressed sibling alone (IMP
+    # "Program": 669k of 761k people in 2023, the rest a Suppressed
+    # Residual), so it keeps summing months instead.
+    month_only <- members$table_id[is_flow_monthly & !has_totals]
+    if (nrow(grain_rows) > 0 && length(month_only) > 0) {
+      from_month_only <- Reduce(`|`, lapply(month_only, function(id) grepl(id, out$source_table_id, fixed = TRUE)))
+      fk <- function(d) paste(d$facet, d$geo_level, sep = "␟")
+      fallback <- unique(fk(out)[from_month_only & !is.na(out$period_month)])
+      if (length(fallback) > 0) {
+        cli::cli_alert_info("{dataset} / {series_label}: {length(fallback)} breakdown(s) keep summing months (a source table has no quarter/year totals): {paste(head(sub('␟', ' @ ', fallback), 4), collapse = '; ')}")
+        grain_rows <- grain_rows[!fk(grain_rows) %in% fallback, , drop = FALSE]
+      }
+    }
+    out <- bind_rows(out, grain_rows)
+  }
   if (nrow(out) == 0) return(NULL)
   out$theme <- dataset
   out$series <- series_label
@@ -505,7 +543,8 @@ series_facts <- bind_rows(purrr::compact(results))
 # else "year" (this catalog's tables are always one or the other per row,
 # never mixed within a single query result, since each contributing fetch
 # was already filtered to has_month's own single period_type_filter)
-series_facts$period_type <- ifelse(!is.na(series_facts$period_month), "month", "year")
+series_facts$period_type <- dplyr::coalesce(series_facts$period_type,
+                                             ifelse(!is.na(series_facts$period_month), "month", "year"))
 
 #' IRCC changes capitalisation and spacing between years ("Study level not
 #' stated" / "Study Level not stated", "Province/territory not stated" /

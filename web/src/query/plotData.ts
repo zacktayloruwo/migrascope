@@ -77,6 +77,8 @@ export interface DrawData {
 interface RawRow {
   entity: string
   category: string | null
+  /** series_facts.period_type - "quarter_total"/"year_total" are IRCC's own totals (see selectGrainRows). */
+  ptype?: string | null
   year: number
   quarter: number | null
   month: number | null
@@ -198,6 +200,7 @@ export function fetchSeriesRows(cols: SeriesFactsColumns, p: ViewParams, facetOv
       entity: [cols.geo_1[i], cols.geo_2[i], cols.geo_3[i], cols.breakdown_1[i], cols.breakdown_2[i],
                cols.breakdown_3[i]].map((x) => x ?? '').join(GEO_UNIT_SEP),
       category: categoryOf(i),
+      ptype: cols.period_type?.[i] ?? null,
       year,
       quarter: cols.period_quarter[i],
       month: cols.period_month[i],
@@ -225,8 +228,31 @@ function latestPerEntity(rows: RawRow[], periodKey: (r: RawRow) => string): RawR
   return [...best.values()]
 }
 
+/**
+ * Which rows represent each period at this granularity. "quarter_total" and
+ * "year_total" rows are IRCC's own quarter and year totals for the temporary
+ * resident themes, which count each person once however many permits they
+ * had (data-raw/08_build_series_facts.R, UNIQUE_PERSON_THEMES): Quarterly
+ * uses a quarter's total and Annual a year's, wherever one exists, instead
+ * of summing months; Monthly never uses them. R: select_grain_rows().
+ */
+export function selectGrainRows(raw: RawRow[], granularity: Granularity): RawRow[] {
+  const isTotal = (r: RawRow) => r.ptype === 'quarter_total' || r.ptype === 'year_total'
+  if (!raw.some(isTotal)) return raw
+  if (granularity === 'Monthly' || granularity === 'Draw') return raw.filter((r) => !isTotal(r))
+  if (granularity === 'Quarterly' && raw.some((r) => r.quarter != null)) {
+    const rows = raw.filter((r) => r.ptype !== 'year_total')
+    const withTotal = new Set(rows.filter((r) => r.ptype === 'quarter_total').map((r) => `${r.year}|${r.quarter}`))
+    return rows.filter((r) => withTotal.has(`${r.year}|${r.quarter}`) === (r.ptype === 'quarter_total'))
+  }
+  const rows = raw.filter((r) => r.ptype !== 'quarter_total')
+  const withTotal = new Set(rows.filter((r) => r.ptype === 'year_total').map((r) => r.year))
+  return rows.filter((r) => withTotal.has(r.year) === (r.ptype === 'year_total'))
+}
+
 export function aggregateSeries(raw: RawRow[], granularity: Granularity, isStock: boolean, level = false): AggRow[] {
   if (raw.length === 0) return []
+  raw = selectGrainRows(raw, granularity)
   const catKey = (r: RawRow) => (r.category === null ? '\u0000NA' : r.category)
   const year = (r: RawRow) => String(r.year)
 
@@ -330,10 +356,10 @@ export function buildPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData
       // the same aggregation (so a stock series takes the latest month).
       const sums = new Map<string, RawRow>()
       for (const r of totalRows) {
-        const k = `${r.year}\u0001${r.quarter}\u0001${r.month}`
+        const k = `${r.ptype}\u0001${r.year}\u0001${r.quarter}\u0001${r.month}`
         let s = sums.get(k)
         if (!s) {
-          s = { entity: 'total', category: 'total', year: r.year, quarter: r.quarter, month: r.month, value: 0 }
+          s = { entity: 'total', category: 'total', ptype: r.ptype, year: r.year, quarter: r.quarter, month: r.month, value: 0 }
           sums.set(k, s)
         }
         s.value = addNa(s.value ?? 0, r.value)
