@@ -27,19 +27,35 @@
     })
     .catch((e) => (loadError = String(e?.message ?? e)))
 
-  // Load the (theme, geo level) partition the current view needs.
+  // Ask the data worker (query/engine.ts) for what the current view needs.
+  // Each answer is kept only if it still matches the view when it arrives.
   $effect(() => {
-    if (!app || !app.partitionKey) return
-    const key = app.partitionKey
-    const [theme, geoLevel] = key.split('/')
-    partitionError = null
-    store.loadPartition(theme, geoLevel)
-      .then((cols) => {
-        if (app && app.partitionKey === key) { app.cols = cols; app.colsKey = key }
-      })
-      .catch((e) => { if (app?.partitionKey === key) partitionError = String(e?.message ?? e) })
+    if (!app || !app.viewLoad) return
+    const key = app.viewKey
+    const v = $state.snapshot(app.viewLoad)
+    store.seriesSources(v)
+      .then((ids) => { if (app && app.viewKey === key) app.seriesSources = { key, ids } })
+      .catch(() => {})
     // Most people go from National to Province/Territory next.
-    if (geoLevel === 'National' && app.geoAvailable.has('PT')) store.prefetch(theme, 'PT')
+    if (v.geoLevel === 'National' && app.geoAvailable.has('PT')) store.prefetch(v.theme, 'PT')
+  })
+
+  $effect(() => {
+    if (!app || !app.viewLoad || !app.listsRequest) return
+    const key = app.listsKey
+    store.lists($state.snapshot(app.viewLoad), $state.snapshot(app.listsRequest))
+      .then((r) => { if (app && app.listsKey === key) app.lists = { key, ...r } })
+      .catch((e) => { if (app?.listsKey === key) partitionError = String(e?.message ?? e) })
+  })
+
+  $effect(() => {
+    if (!app || !app.viewLoad || !app.params || !app.builtKey) return
+    const key = app.builtKey
+    const viewKey = app.viewKey
+    partitionError = null
+    store.view($state.snapshot(app.viewLoad), $state.snapshot(app.params), app.meta.dataThrough)
+      .then((r) => { if (app && app.builtKey === key) app.built = { key, viewKey, ...r } })
+      .catch((e) => { if (app?.builtKey === key) partitionError = String(e?.message ?? e) })
   })
 
   $effect(() => { app?.validateDrills() })

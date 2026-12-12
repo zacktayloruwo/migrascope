@@ -60,6 +60,8 @@ Splitting by geo_level fits how the app queries:
 4. Fetch CMA, CD and CSD only when the user picks them, behind a short skeleton.
 5. Keep at most about 4 files as in‑memory tables, dropping the least recently used (total data is 2.8 MB, so this is a safety margin for iOS Safari, not a necessity).
 
+**As built (December 2026):** files are still one per (theme, geo_level), but each is sorted by series and facet and written in row groups of 25,000 rows, and `manifest.json` lists every (series, facet) block's row range and source tables. The app decodes only the blocks a view uses: the view's breakdown and the series Total. A Total view reads a few thousand rows instead of a file of up to 1.3 million. Decoding and every computation from the rows (chart data, partial periods, drill-down choices, citations) run in a Web Worker (`web/src/query/engine.ts`), which keeps up to 2 million decoded rows. Step 3's prefetch fetches the PT file without decoding it. Step 5's file limit is replaced by the worker's row limit.
+
 **Alternative considered:** keep one file per theme, sorted by `geo_level` first with small row groups, and query `read_parquet()` directly so DuckDB skips row groups using their min/max statistics. That avoids 21 files, but it decodes on every query instead of once, and its row‑group skipping in WASM is less predictable. Phase 0 compares both approaches and the result decides.
 
 ---

@@ -88,8 +88,10 @@ export interface DrawData {
            draw_index: number[]; value: number[] }
 }
 
-interface RawRow {
+export interface RawRow {
   entity: string
+  /** series_facts.source_table_id - the view's citation comes from the same rows as the chart. */
+  source?: string | null
   category: string | null
   /** genderPairs: the row's gender (breakdown_1). */
   group?: string | null
@@ -203,6 +205,7 @@ export function fetchSeriesRows(cols: SeriesFactsColumns, p: ViewParams, facetOv
   }
 
   const out: RawRow[] = []
+  const S = GEO_UNIT_SEP
   const [y0, y1] = p.years
   for (let i = 0; i < cols.length; i++) {
     if (cols.series[i] !== p.series || cols.facet[i] !== facet) continue
@@ -219,9 +222,11 @@ export function fetchSeriesRows(cols: SeriesFactsColumns, p: ViewParams, facetOv
     if (drill1 != null && categoryOf(i) == null) continue
     if (sub && categoryOf(i) == null) continue
     out.push({
-      entity: [cols.geo_1[i], cols.geo_2[i], cols.geo_3[i], cols.breakdown_1[i], cols.breakdown_2[i],
-               cols.breakdown_3[i]].map((x) => x ?? '').join(GEO_UNIT_SEP),
+      // the six key columns joined by GEO_UNIT_SEP (plain concatenation: this runs once per row)
+      entity: (cols.geo_1[i] ?? '') + S + (cols.geo_2[i] ?? '') + S + (cols.geo_3[i] ?? '') + S +
+              (cols.breakdown_1[i] ?? '') + S + (cols.breakdown_2[i] ?? '') + S + (cols.breakdown_3[i] ?? ''),
       category: categoryOf(i),
+      source: cols.source_table_id[i],
       ...(pairs ? { group: cols.breakdown_1[i] } : {}),
       ptype: cols.period_type?.[i] ?? null,
       year,
@@ -365,16 +370,30 @@ export function toPercentOfTotal(rows: PlotRow[]): PlotRow[] {
  * Everything the chart needs for one view. `cols` is the decoded partition
  * for (theme, p.geoLevel).
  */
-export function buildPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData {
-  if (p.genderPairs) return buildPairedPlotData(cols, p)
-  const agg = aggregateSeries(fetchSeriesRows(cols, p), p.granularity, p.isStock, p.level)
+/**
+ * Rows fetched once per view and shared by the chart, the partial-period
+ * check and the citation (viewRows()): `rows` for the view itself, `total`
+ * for the series Total behind its Suppressed Residual (empty when none).
+ */
+export interface ViewRows { rows: RawRow[]; total: RawRow[] }
+
+/** The rows a view uses, read once (the Total only where a Suppressed Residual needs it). */
+export function viewRows(cols: SeriesFactsColumns, p: ViewParams): ViewRows {
+  const rows = fetchSeriesRows(cols, p)
+  const residual = p.facet !== 'Total' && p.drill1 == null && !p.level && !p.genderPairs
+  return { rows, total: residual && rows.length > 0 ? fetchSeriesRows(cols, p, 'Total') : [] }
+}
+
+export function buildPlotData(cols: SeriesFactsColumns, p: ViewParams, pre?: ViewRows): PlotData {
+  if (p.genderPairs) return buildPairedPlotData(cols, p, pre?.rows)
+  const agg = aggregateSeries(pre?.rows ?? fetchSeriesRows(cols, p), p.granularity, p.isStock, p.level)
 
   // Suppressed Residual: published series total minus what's visible, only at
   // the top breakdown level - once drilled, the series-wide total would count
   // every other category as "suppressed".
   let residual: AggRow[] = []
   if (agg.length > 0 && p.drill1 == null && !p.level) {
-    const totalRows = fetchSeriesRows(cols, p, 'Total')
+    const totalRows = pre?.total ?? fetchSeriesRows(cols, p, 'Total')
     if (totalRows.length > 0) {
       // R: fetch_series_published_total() - one summed row per period, then
       // the same aggregation (so a stock series takes the latest month).
@@ -436,8 +455,8 @@ export function buildPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData
  * pair are summed per period into `ungrouped`. "% of total" is of each bar.
  * No Suppressed Residual: the gender tables are complete breakdowns.
  */
-export function buildPairedPlotData(cols: SeriesFactsColumns, p: ViewParams): PlotData {
-  const raw = fetchSeriesRows(cols, p)
+export function buildPairedPlotData(cols: SeriesFactsColumns, p: ViewParams, pre?: RawRow[]): PlotData {
+  const raw = pre ?? fetchSeriesRows(cols, p)
   const pair: string[] = [...GENDER_PAIR]
   const byGroup = pair.map((g) => aggregateSeries(raw.filter((r) => r.group === g), p.granularity, p.isStock))
   const rest = aggregateSeries(raw.filter((r) => r.group == null || !pair.includes(r.group))

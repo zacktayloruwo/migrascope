@@ -4,7 +4,7 @@
 // the two can't disagree. Not part of the R app; no parity tests involved.
 
 import type { SeriesFactsColumns } from './columns'
-import { fetchSeriesRows, type ViewParams } from './plotData'
+import { fetchSeriesRows, type RawRow, type ViewParams } from './plotData'
 
 export interface PartialPeriod {
   /** The period's label as plotted ("2026", "2026 Q3"). */
@@ -15,12 +15,13 @@ export interface PartialPeriod {
 }
 
 /**
+ * @param rows the view's rows when already fetched (viewRows()), to skip a second read
  * @param dataThrough the latest month in the data overall ("2026-07"). A year
  *   with no monthly rows is treated as partial only when it is that year
  *   still in progress - e.g. IRB's annual refugee table, republished
  *   quarterly with a year-to-date current year.
  */
-export function partialPeriods(cols: SeriesFactsColumns, p: ViewParams, dataThrough: string): PartialPeriod[] {
+export function partialPeriods(cols: SeriesFactsColumns, p: ViewParams, dataThrough: string, rows?: RawRow[]): PartialPeriod[] {
   // a month or a single draw is never partial
   if (p.granularity === 'Monthly' || p.granularity === 'Draw') return []
   const [throughYear, throughMonth] = dataThrough.split('-').map(Number)
@@ -29,7 +30,7 @@ export function partialPeriods(cols: SeriesFactsColumns, p: ViewParams, dataThro
   const byYear = new Map<number, Set<number>>()
   const byQuarter = new Map<string, Set<number>>()
   const years = new Set<number>()
-  for (const r of fetchSeriesRows(cols, p)) {
+  for (const r of rows ?? fetchSeriesRows(cols, p)) {
     years.add(r.year)
     if (r.month == null) continue
     if (!byYear.has(r.year)) byYear.set(r.year, new Set())

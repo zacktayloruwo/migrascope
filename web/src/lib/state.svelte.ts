@@ -12,12 +12,10 @@
 //  - Drill selections only apply while a breakdown is shown (app.R could
 //    filter a "Total" view by a stale drill value and show no data).
 
-import type { SeriesFactsColumns } from '../query/columns'
 import { GENDER_FACET, GENDER_SUB_PREFIX, GENDER_SUBLEVEL, GEO_UNIT_SEP } from '../query/constants'
-import { buildDrawPlotData, buildPlotData, isScoreRangeView, orderScoreRanges, orderWestToEast, sourceTableIds, type Granularity, type PlotData,
+import { buildDrawPlotData, isScoreRangeView, orderScoreRanges, orderWestToEast, type Granularity, type PlotData,
          type ViewParams } from '../query/plotData'
-import { partialPeriods, type PartialPeriod } from '../query/partial'
-import { drillableValues } from '../query/drill'
+import type { PartialPeriod } from '../query/partial'
 import { THEMES, type Lang } from './i18n'
 import type { DefaultView, Meta, SummaryRow } from './meta'
 
@@ -51,8 +49,14 @@ export class Explorer {
   drawStyle = $state<'dots' | 'bars'>('dots')
 
   /** Decoded partition for (theme, scope's geo level), and which one it is. */
-  cols = $state.raw<SeriesFactsColumns | null>(null)
-  colsKey = $state('')
+  // Results from the data worker (query/engine.ts via DataStore), each tagged with
+  // the request it answers; App.svelte sends the requests.
+  /** Drill-down choices for listsKey. */
+  lists = $state.raw<{ key: string; drill1Values: string[]; drill2Values: string[] } | null>(null)
+  /** Chart data, partial periods and the view's source tables for builtKey. */
+  built = $state.raw<{ key: string; viewKey: string; plotData: PlotData; partial: PartialPeriod[]; viewSources: string[] } | null>(null)
+  /** Source tables behind the whole series, from the manifest's block index. */
+  seriesSources = $state.raw<{ key: string; ids: string[] } | null>(null)
 
   /** Pre-aggregated first chart per theme (views/<theme>.default.json), shown until the partition loads. */
   defaultViews = $state.raw<Record<string, DefaultView>>({})
@@ -140,22 +144,32 @@ export class Explorer {
     !((this.scope?.facet === 'Total' || (this.genderBy && this.effectiveCat === 'none')) &&
       (this.geoLevel === 'national' || this.geoUnit !== 'All')))
 
-  partitionKey = $derived(this.scope ? `${this.theme}/${this.scope.geo_level}` : '')
-  colsReady = $derived(this.cols !== null && this.colsKey === this.partitionKey)
+  /** What to load: the view's (theme, geo level, series) and the facets whose blocks it reads. */
+  viewLoad = $derived(this.scope
+    ? { theme: this.theme, geoLevel: this.scope.geo_level, series: this.series,
+        facets: [...new Set([this.scope.facet, 'Total'])] }
+    : null)
+  viewKey = $derived(this.viewLoad ? JSON.stringify(this.viewLoad) : '')
 
   private catRow = $derived(this.rankRows.find((r) => r.facet === this.catLevel))
 
-  drill1Values = $derived.by(() => {
-    if (!this.colsReady || this.catLevel === 'none' || !this.catRow?.has_breakdown_2) return []
-    // only categories that split further - no dead-end drills (see query/drill.ts)
-    return drillableValues(this.cols!, this.series, this.catLevel)
+  /**
+   * What to ask the worker for drill-down choices (only categories that split
+   * further - no dead-end drills, see query/drill.ts), or null when there are none.
+   */
+  listsRequest = $derived.by(() => {
+    if (!this.viewLoad || this.catLevel === 'none' || !this.catRow?.has_breakdown_2) return null
+    const drill1 = this.drill1 !== 'none' && this.catRow?.has_breakdown_3 ? this.drill1 : null
+    return { facet: this.catLevel, series: this.series, level1: true, drill1 }
   })
+  listsKey = $derived(this.listsRequest ? `${this.viewKey}|${JSON.stringify(this.listsRequest)}` : '')
+  listsReady = $derived(!this.listsRequest || this.lists?.key === this.listsKey)
+
+  drill1Values = $derived(this.listsRequest && this.lists?.key === this.listsKey ? this.lists.drill1Values : [])
   drill1Needed = $derived(this.showBreakdown && this.drill1Values.length > 0)
 
-  drill2Values = $derived.by(() => {
-    if (!this.drill1Needed || this.drill1 === 'none' || !this.catRow?.has_breakdown_3) return []
-    return drillableValues(this.cols!, this.series, this.catLevel, this.drill1)
-  })
+  drill2Values = $derived(this.drill1Needed && this.drill1 !== 'none' && this.lists?.key === this.listsKey
+    ? this.lists.drill2Values : [])
   drill2Needed = $derived(this.drill2Values.length > 0)
 
   // ---- what gets plotted ------------------------------------------------------------
@@ -183,10 +197,16 @@ export class Explorer {
   isProvinceView = $derived(this.params?.geoLevel === 'PT' && this.params.geoUnitPrefix.length === 0 &&
     (this.params.facet === 'Total' || (!!this.params.genderPairs && !this.params.genderSub)))
 
+  /** The worker request for this view: null for draw-by-draw views (draws.json) or before drills settle. */
+  builtKey = $derived(this.params && this.params.granularity !== 'Draw' && this.listsReady
+    ? `${this.viewKey}|${JSON.stringify(this.params)}` : '')
+
   plotData = $derived.by((): PlotData | null => {
     const p = this.params
     const data = p?.granularity === 'Draw' && this.meta.drawData ? buildDrawPlotData(this.meta.drawData, p)
-      : this.colsReady && p ? buildPlotData(this.cols!, p) : this.pendingDefault()
+      : this.built && this.built.key === this.builtKey ? this.built.plotData
+      // the previous chart of the same rows stays up for the moment the new one takes to build
+      : this.pendingDefault() ?? (this.built && this.built.viewKey === this.viewKey ? this.built.plotData : null)
     if (!data) return data
     if (this.isProvinceView) return orderWestToEast(data)
     return isScoreRangeView(data) ? orderScoreRanges(data) : data
@@ -216,22 +236,17 @@ export class Explorer {
 
   /** Plotted periods with incomplete data (e.g. 2026 to July): asterisked and described in the Note. */
   partial = $derived.by((): PartialPeriod[] =>
-    this.colsReady && this.params ? partialPeriods(this.cols!, this.params, this.meta.dataThrough) : [])
+    this.built && this.built.key === this.builtKey ? this.built.partial : [])
 
   /**
    * Source tables behind the current view (app.R: series_source_table_ids()):
    * the facet's tables for the plotted years, plus the Total's when the chart
    * computes a Suppressed Residual from it (a breakdown that isn't drilled into).
    */
-  sourceIds = $derived.by(() => {
-    if (!this.colsReady || !this.scope || !this.params) return { view: [] as string[], series: [] as string[] }
-    const p = this.params
-    const view = sourceTableIds(this.cols!, this.series, p.facet, p.years)
-    // a paired gender view has no residual, so no Total behind it
-    const total = p.facet !== 'Total' && p.drill1 == null && !p.genderPairs
-      ? sourceTableIds(this.cols!, this.series, 'Total', p.years) : []
-    return { view: [...new Set([...view, ...total])], series: sourceTableIds(this.cols!, this.series) }
-  })
+  sourceIds = $derived.by(() => ({
+    view: this.built && this.built.key === this.builtKey ? this.built.viewSources : [] as string[],
+    series: this.seriesSources && this.seriesSources.key === this.viewKey ? this.seriesSources.ids : [] as string[]
+  }))
 
   // ---- actions (app.R's observers, in a fixed order) ----------------------------------
 
@@ -312,7 +327,7 @@ export class Explorer {
 
   /** Once drill choices are known (they need the partition), drop selections that no longer exist. */
   validateDrills() {
-    if (!this.colsReady) return
+    if (!this.listsRequest || !this.listsReady) return
     if (this.drill1 !== 'none' && !this.drill1Values.includes(this.drill1)) this.drill1 = 'none'
     if (this.drill2 !== 'none' && !this.drill2Values.includes(this.drill2)) this.drill2 = 'none'
   }

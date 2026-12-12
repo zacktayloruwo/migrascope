@@ -79,22 +79,40 @@ short_hash <- function(path) substr(unname(tools::md5sum(path)), 1, 8)
 
 # ---- series_facts, partitioned by theme x geo_level -------------------------
 # Sort order matters twice over: it's what lets zstd's dictionary/RLE
-# encodings collapse 4.5M rows to a few MB, and it keeps each view's rows
-# contiguous for row-group skipping.
+# encodings collapse 4.5M rows to a few MB, and it keeps each (series,
+# facet) block's rows contiguous. The manifest records each block's row
+# range (below), so the browser decodes only the row groups a view needs;
+# row groups of 25,000 rows keep that close to the block itself (smaller
+# groups compress worse: 10,000 made the files 60% bigger, 25,000 about 20%).
 sf_dir <- file.path(OUT_DIR, "series_facts")
 # Single-threaded, and ordered on every column (the last few only break
 # ties, e.g. a year row and a month row), so a re-run over unchanged data
 # writes byte-identical files - same hashes, so browsers keep their cached
 # copies - however series_facts happens to be stored (09b appends to it).
 quiet_exec("SET threads = 1")
+SF_ORDER <- "series, facet, geo_1, geo_2, geo_3, breakdown_1, breakdown_2, breakdown_3,
+             period_year, period_month, period_type, period_quarter, is_stock, source_table_id, value"
 quiet_exec(sprintf("
   COPY (
-    SELECT * FROM series_facts
-    ORDER BY theme, geo_level, series, facet, geo_1, geo_2, geo_3,
-             breakdown_1, breakdown_2, breakdown_3, period_year, period_month,
-             period_type, period_quarter, is_stock, source_table_id, value
+    SELECT * FROM series_facts ORDER BY theme, geo_level, %s
   ) TO '%s' (FORMAT parquet, COMPRESSION zstd, PARTITION_BY (theme, geo_level),
-             ROW_GROUP_SIZE 100000, OVERWRITE)", sf_dir))
+             ROW_GROUP_SIZE 25000, OVERWRITE)", SF_ORDER, sf_dir))
+
+# Row index: each (series, facet) block's [start, end) rows within its
+# partition file, numbered in the order the file was written, plus the
+# source tables behind it (for the citation of the whole series).
+blocks <- dbGetQuery(con, sprintf("
+  WITH r AS (
+    SELECT theme, geo_level, series, facet, source_table_id,
+           row_number() OVER (PARTITION BY theme, geo_level ORDER BY %s) - 1 AS i
+    FROM series_facts
+  )
+  SELECT theme, geo_level, series, facet, min(i)::INTEGER AS start, (max(i) + 1)::INTEGER AS \"end\",
+         list(DISTINCT source_table_id ORDER BY source_table_id) FILTER (WHERE source_table_id IS NOT NULL) AS sources
+  FROM r GROUP BY ALL ORDER BY theme, geo_level, start", SF_ORDER))
+# blocks must tile each file exactly, or the ranges don't match the rows
+stopifnot(all(tapply(seq_len(nrow(blocks)), paste(blocks$theme, blocks$geo_level), function(k)
+  blocks$start[k[1]] == 0 && all(blocks$start[k[-1]] == blocks$end[k[-length(k)]]))))
 
 part_rows <- dbGetQuery(con, "SELECT theme, geo_level, COUNT(*)::INTEGER AS rows FROM series_facts GROUP BY ALL")
 parquet_files <- lapply(seq_len(nrow(part_rows)), function(i) {
@@ -106,9 +124,15 @@ parquet_files <- lapply(seq_len(nrow(part_rows)), function(i) {
   dest_name <- sprintf("geo_level=%s.%s.parquet", geo_level, short_hash(src))
   file.rename(src, file.path(part_dir, dest_name))
   unlink(file.path(part_dir, paste0("geo_level=", geo_level)), recursive = TRUE)
+  b <- blocks[blocks$theme == theme & blocks$geo_level == geo_level, , drop = FALSE]
+  stopifnot(nrow(b) > 0, max(b$end) == part_rows$rows[i])
   list(theme = theme, geo_level = geo_level, rows = part_rows$rows[i],
        path = file.path("series_facts", paste0("theme=", theme), dest_name),
-       bytes = file.size(file.path(part_dir, dest_name)))
+       bytes = file.size(file.path(part_dir, dest_name)),
+       # column-wise, like draws.json: block k is series[k] x facet[k], rows [start[k], end[k])
+       # (I() keeps a one-block partition's entries arrays under auto_unbox)
+       blocks = list(series = I(b$series), facet = I(b$facet), start = I(b$start), end = I(b$end),
+                     sources = lapply(b$sources, function(x) I(as.character(x)))))
 })
 
 # ---- selector metadata ------------------------------------------------------
