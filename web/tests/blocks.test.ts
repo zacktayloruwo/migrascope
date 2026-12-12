@@ -46,7 +46,7 @@ describe('block index', () => {
         const sources = [...new Set(block.source_table_id.filter((x) => x != null))].sort()
         expect(sources).toEqual([...b.sources[k]].sort())
       }
-    })
+    }, 60_000) // the PT files decode in about 7 s on GitHub's runners
   }
 
   it('Engine answers match the full partition', async () => {
@@ -77,5 +77,5 @@ describe('block index', () => {
     } finally {
       globalThis.fetch = realFetch
     }
-  })
+  }, 60_000)
 })
