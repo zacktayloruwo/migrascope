@@ -1,6 +1,6 @@
 <script lang="ts">
   import { DataStore } from './query/loader'
-  import { loadMeta, localizeSource, type DefaultView, type Meta } from './lib/meta'
+  import { loadAbout, loadDrawData, loadGeoUnits, loadMeta, loadTranslations, localizeSource, type DefaultView, type Meta, type Translations } from './lib/meta'
   import { Explorer } from './lib/state.svelte'
   import { I18n, formatDate, formatMonth, themeLabel } from './lib/i18n'
   import { buildCsv, downloadBlob, downloadText, slug } from './lib/csv'
@@ -9,7 +9,11 @@
   import { renderSlide } from './lib/slide'
   import Header from './components/Header.svelte'
   import Controls from './components/Controls.svelte'
-  import Chart from './components/Chart.svelte'
+  // ECharts is most of the JavaScript: it loads as its own file, alongside the
+  // data, so the page and its controls can draw before it arrives.
+  type ChartComponent = typeof import('./components/Chart.svelte').default
+  let Chart = $state.raw<ChartComponent | null>(null)
+  import('./components/Chart.svelte').then((m) => { Chart = m.default })
   import Citation from './components/Citation.svelte'
 
   const store = new DataStore(`${import.meta.env.BASE_URL}data/`)
@@ -19,14 +23,59 @@
   let loadError = $state<string | null>(null)
   let partitionError = $state<string | null>(null)
 
-  loadMeta(store)
-    .then((meta: Meta) => {
+  // The larger metadata loads on demand (lib/meta.ts). A link that starts in
+  // French, or at a named place, waits for what it needs to draw correctly.
+  const startHash = new URLSearchParams(location.hash.replace(/^#/, ''))
+  let translationsLoad: Promise<Translations> | null = null
+  const translations = () => (translationsLoad ??= loadTranslations(store))
+  let geoUnitsLoad: ReturnType<typeof loadGeoUnits> | null = null
+  const geoUnits = () => (geoUnitsLoad ??= loadGeoUnits(store))
+
+  Promise.all([loadMeta(store), startHash.get('lang') === 'fr' ? translations() : null, startHash.has('u') ? geoUnits() : null])
+    .then(([meta, tr, units]: [Meta, Translations | null, Awaited<ReturnType<typeof loadGeoUnits>> | null]) => {
       const explorer = new Explorer(meta)
+      if (units) explorer.geoUnits = units
       explorer.fromHash(location.hash)
-      i18n = new I18n(meta)
+      i18n = new I18n(meta, tr ?? undefined)
       app = explorer
     })
     .catch((e) => (loadError = String(e?.message ?? e)))
+
+  // Place lists: once the first chart is up, so they don't hold it back.
+  $effect(() => {
+    // (until then a place menu offers only "All"; a link naming a place waited for them above)
+    if (!app || app.geoUnits || (!app.plotData && !partitionError)) return
+    const explorer = app
+    geoUnits().then((u) => { if (!explorer.geoUnits) explorer.setGeoUnits(u) }).catch((e) => (loadError = String(e?.message ?? e)))
+  })
+
+  // French category names, the first time the page is in French.
+  let translated = false
+  $effect(() => {
+    if (!app || app.lang !== 'fr' || translated) return
+    translated = true
+    const meta = app.meta
+    translations().then((tr) => { i18n = new I18n(meta, tr) }).catch((e) => (loadError = String(e?.message ?? e)))
+  })
+
+  // Express Entry draws: for a draw-by-draw view, and for the About page's dates.
+  $effect(() => {
+    if (!app || app.drawData || !app.meta.hasDraws) return
+    if (!(app.scope?.draws || app.view === 'about')) return
+    const explorer = app
+    loadDrawData(store).then((d) => { explorer.drawData = d }).catch((e) => (loadError = String(e?.message ?? e)))
+  })
+
+  // The About page, in each language as it's first opened.
+  let aboutHtml = $state<{ en?: string; fr?: string }>({})
+  const aboutLoading = new Set<string>()
+  $effect(() => {
+    if (!app || app.view !== 'about') return
+    const lang = app.lang
+    if (aboutHtml[lang] !== undefined || aboutLoading.has(lang)) return
+    aboutLoading.add(lang)
+    loadAbout(store, lang).then((html) => { aboutHtml[lang] = html }).catch((e) => (loadError = String(e?.message ?? e)))
+  })
 
   // Ask the data worker (query/engine.ts) for what the current view needs.
   // Each answer is kept only if it still matches the view when it arrives.
@@ -245,7 +294,7 @@
     for (const sec of sections) sec.multi = sec.html.replace(/<[^>]+>/g, '').length > 700
     return { intro, sections }
   }
-  const about = $derived(app && i18n ? aboutSections(app.meta.aboutHtml[app.lang]) : { intro: '', sections: [] })
+  const about = $derived(app && i18n ? aboutSections(aboutHtml[app.lang] ?? '') : { intro: '', sections: [] })
 
   /** The section in view, highlighted in the contents rail. */
   let currentSection = $state('')
@@ -309,7 +358,7 @@
   })
 
   /** Date of the latest Express Entry draw in draws.json (fetched after every draw, so later than dataThrough). */
-  const lastDraw = $derived(app?.meta.drawData?.draws.date.reduce((a, d) => (d > a ? d : a), '') || null)
+  const lastDraw = $derived(app?.drawData?.draws.date.reduce((a, d) => (d > a ? d : a), '') || null)
 
   /** app.R: output$plot_title */
   const title = $derived.by(() => {
@@ -423,7 +472,7 @@
         </div>
         {#if partitionError}
           <p class="message chart-slot" role="alert">{partitionError}</p>
-        {:else if shown}
+        {:else if shown && Chart}
           <div class="chart-wrap" class:loading={chartLoading} aria-busy={chartLoading}>
             <Chart data={shown.data} lang={app.lang} {i18n} granularity={shown.granularity}
                    percent={shown.percent} partial={shown.partial}
@@ -431,8 +480,8 @@
                    bind:this={chartRef} />
             <span class="sweep" aria-hidden="true"></span>
           </div>
-        {:else if !app.plotData}
-          <!-- first load: a faint chart shape until the first chart can be drawn -->
+        {:else if !app.plotData || shown}
+          <!-- first load: a faint chart shape until the data and the charting code have both arrived -->
           <div class="chart-slot ghost" aria-busy="true">
             <span class="sweep" aria-hidden="true"></span>
             {#each [38, 46, 52, 49, 58, 64, 61, 70, 76, 72, 84, 90] as h, i (i)}

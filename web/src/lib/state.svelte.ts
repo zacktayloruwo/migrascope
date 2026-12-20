@@ -14,10 +14,10 @@
 
 import { GENDER_FACET, GENDER_SUB_PREFIX, GENDER_SUBLEVEL, GEO_UNIT_SEP } from '../query/constants'
 import { buildDrawPlotData, isScoreRangeView, orderScoreRanges, orderWestToEast, type Granularity, type PlotData,
-         type ViewParams } from '../query/plotData'
+         type ViewParams, type DrawData } from '../query/plotData'
 import type { PartialPeriod } from '../query/partial'
 import { THEMES, type Lang } from './i18n'
-import type { DefaultView, Meta, SummaryRow } from './meta'
+import type { DefaultView, GeoUnitsEntry, Meta, SummaryRow } from './meta'
 
 export type GeoLevel = 'national' | 'PT' | 'CMA' | 'CD' | 'CSD'
 export const GEO_LEVELS: GeoLevel[] = ['national', 'PT', 'CMA', 'CD', 'CSD']
@@ -65,6 +65,20 @@ export class Explorer {
 
   constructor(readonly meta: Meta) {}
 
+  /** Loaded after the first chart (meta.ts: loadGeoUnits); null until then. */
+  geoUnits = $state.raw<GeoUnitsEntry[] | null>(null)
+  /** Loaded when an Express Entry view or the About page first needs it (meta.ts: loadDrawData). */
+  drawData = $state.raw<DrawData | null>(null)
+  /** A place level was picked before the place lists arrived: choose its default place when they do. */
+  private unitDefaultPending = false
+
+  /** The place lists arrive: settle a level chosen while they were on their way. */
+  setGeoUnits(units: GeoUnitsEntry[]) {
+    this.geoUnits = units
+    if (this.unitDefaultPending && this.geoLevel !== 'national') this.setGeoLevel(this.geoLevel)
+    this.unitDefaultPending = false
+  }
+
   // ---- what the selectors offer -------------------------------------------------
 
   // $derived.by keeps the read lazy - `meta` is only assigned once the constructor runs.
@@ -91,7 +105,7 @@ export class Explorer {
   geoUnitChoices = $derived.by(() => {
     if (this.geoLevel === 'national') return { values: ['All'], labels: ['All'] }
     const sourceFacet = this.hasTotal ? 'Total' : this.facets[0]
-    const entry = this.meta.geoUnits.find((u) => u.theme === this.theme && u.series === this.series &&
+    const entry = this.geoUnits?.find((u) => u.theme === this.theme && u.series === this.series &&
       u.facet === sourceFacet && u.geo_level === this.geoLevel)
     return entry ? { values: entry.values, labels: entry.labels } : { values: ['All'], labels: ['All'] }
   })
@@ -116,7 +130,7 @@ export class Explorer {
 
   // Express Entry rounds are shown draw by draw only (no monthly/quarterly/annual roll-up).
   granularityChoices = $derived.by((): Granularity[] =>
-    this.scope?.draws && this.meta.drawData ? ['Draw'] :
+    this.scope?.draws && this.meta.hasDraws ? ['Draw'] :
     !this.scope?.has_month ? ['Annual'] : this.scope.quarterly_only ? ['Quarterly', 'Annual'] : GRANULARITIES)
 
   private plotGranularity = $derived<Granularity>(
@@ -203,7 +217,7 @@ export class Explorer {
 
   plotData = $derived.by((): PlotData | null => {
     const p = this.params
-    const data = p?.granularity === 'Draw' && this.meta.drawData ? buildDrawPlotData(this.meta.drawData, p)
+    const data = p?.granularity === 'Draw' ? (this.drawData ? buildDrawPlotData(this.drawData, p) : null)
       : this.built && this.built.key === this.builtKey ? this.built.plotData
       // the previous chart of the same rows stays up for the moment the new one takes to build
       : this.pendingDefault() ?? (this.built && this.built.viewKey === this.viewKey ? this.built.plotData : null)
@@ -290,6 +304,7 @@ export class Explorer {
     if (level === 'national') {
       this.geoUnit = 'All'
     } else {
+      this.unitDefaultPending = !this.geoUnits
       const units = this.geoUnitChoices.values
       this.geoUnit = this.hasTotal || units.length < 2 ? 'All' : units[1]
     }

@@ -11,7 +11,7 @@
 // next likely file (PT) when the browser is idle. See docs/wasm-port-plan.md,
 // "Loading strategy".
 
-import { Engine, type BlockRef, type ListsRequest, type ListsResult, type ViewRequest, type ViewResult } from './engine'
+import type { Engine, BlockRef, ListsRequest, ListsResult, ViewRequest, ViewResult } from './engine'
 import type { WorkerRequest, WorkerResponse } from './data.worker'
 import type { ViewParams } from './plotData'
 
@@ -58,7 +58,7 @@ export class DataStore {
   private manifestPromise: Promise<Manifest> | null = null
   private worker: Worker | null = null
   /** Used instead of the worker where there is none. */
-  private engine: Engine | null = null
+  private engine: Promise<Engine> | null = null
   private nextId = 0
   private waiting = new Map<number, (r: WorkerResponse) => void>()
 
@@ -73,7 +73,8 @@ export class DataStore {
         }
       } catch { this.worker = null }
     }
-    if (!this.worker) this.engine = new Engine()
+    // loaded only here, so the Parquet reader isn't part of the page's own JavaScript
+    if (!this.worker) this.engine = import('./engine').then((m) => new m.Engine())
   }
 
   manifest(): Promise<Manifest> {
@@ -101,14 +102,14 @@ export class DataStore {
   /** Drill-down choices for a breakdown (query/drill.ts). */
   async lists(v: ViewLoad, r: Omit<ListsRequest, 'blocks'>): Promise<ListsResult> {
     const req: ListsRequest = { ...r, blocks: await this.blockRefs(v) }
-    if (this.engine) return this.engine.lists(req)
+    if (this.engine) return (await this.engine).lists(req)
     return (await this.request({ kind: 'lists', req })) as ListsResult
   }
 
   /** A view's chart data, partial periods and source tables. `params` must be a plain object. */
   async view(v: ViewLoad, params: ViewParams, dataThrough: string): Promise<ViewResult> {
     const req: ViewRequest = { blocks: await this.blockRefs(v), params, dataThrough }
-    if (this.engine) return this.engine.view(req)
+    if (this.engine) return (await this.engine).view(req)
     return (await this.request({ kind: 'view', req })) as ViewResult
   }
 
@@ -117,7 +118,7 @@ export class DataStore {
     const run = () => {
       this.partition(theme, geoLevel).then((entry) => {
         const url = this.fileUrl(entry)
-        return this.engine ? this.engine.fetch(url) : this.request({ kind: 'fetch', url }).then(() => {})
+        return this.engine ? this.engine.then((e) => e.fetch(url)) : this.request({ kind: 'fetch', url }).then(() => {})
       }).catch(() => {})
     }
     if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 5000 })

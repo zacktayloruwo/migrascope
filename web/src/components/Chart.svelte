@@ -122,7 +122,7 @@
   function labelInterval(n: number, rotated: boolean): (i: number) => boolean {
     const plotWidth = Math.max(120, width - 80) // less the value axis and margins
     const longest = Math.max(...data.periodOrder.map((p) => p.length))
-    const need = rotated ? 22 : longest * 8 + 8 // px per label: digits at 12px, or a 45° label's footprint
+    const need = rotated ? 30 : longest * 8 + 8 // px per label: digits at 12px, or a 45° label's footprint (with room for an asterisk line)
     let step = Math.max(1, Math.ceil(need / (plotWidth / Math.max(1, n))))
     if (granularity === 'Monthly') return ((m: number) => (i: number) => i % m === 0)(3 * Math.ceil(step / 3))
     return (i: number) => (n - 1 - i) % step === 0
@@ -294,6 +294,9 @@
             interval: forImage
               ? (granularity === 'Monthly' ? (i: number) => i % 3 === 0 : periodOrder.length <= 24 ? 0 : 'auto')
               : labelInterval(periodOrder.length, periodOrder.length > 12),
+            // the spacing above counts back from the last period: keep its label (and asterisk)
+            // even where ECharts' own overlap check would drop it
+            showMaxLabel: forImage || granularity === 'Monthly' ? undefined : true,
             // a partial period's asterisk sits under its label
             formatter: (v: string) => (partialSet.has(v) ? `${v}\n{star|*}` : v),
             rich: { star: { fontSize: forImage ? 30 : 18, fontWeight: 700, color: '#14213D', lineHeight: forImage ? 26 : 16 } }

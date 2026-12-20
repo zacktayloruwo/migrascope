@@ -1,7 +1,7 @@
 // English/French text, ported from app/R/i18n.R (chrome strings, exported to
 // strings.json) and app.R (theme labels, translate_vec(), translate_category).
 
-import type { Meta } from './meta'
+import type { Meta, Translations } from './meta'
 
 export type Lang = 'en' | 'fr'
 
@@ -24,7 +24,8 @@ export function themeLabel(id: string, lang: Lang): string {
 }
 
 export class I18n {
-  constructor(private meta: Meta) {}
+  /** `translations`: French category names, once loaded (meta.ts: loadTranslations); English until then. */
+  constructor(private meta: Meta, private translations: Translations = new Map()) {}
 
   /** A chrome string (R: tr()); `%s` placeholders are filled in order. */
   t(key: string, lang: Lang, ...args: string[]): string {
@@ -45,7 +46,7 @@ export class I18n {
       const hit = this.meta.strings.series_facet_fr[value]
       if (hit) return hit
     }
-    return this.meta.translations.get(context)?.get(value) ?? value
+    return this.translations.get(context)?.get(value) ?? value
   }
 
   /**

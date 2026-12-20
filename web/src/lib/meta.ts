@@ -1,8 +1,7 @@
-// Small metadata files written by data-raw/10_export_web.R, loaded once at
-// startup so every selector can render before any Parquet is decoded.
+// Metadata files written by data-raw/10_export_web.R. The small ones load at
+// startup so the selectors and title can render before any Parquet is
+// decoded; the larger ones load when the page first needs them.
 
-import { parquetRead } from 'hyparquet'
-import { compressors } from 'hyparquet-compressors'
 import type { DataStore } from '../query/loader'
 import type { DrawData } from '../query/plotData'
 
@@ -87,25 +86,31 @@ export interface DefaultView {
 /** category_translations, unscoped rows only (the app never asks for a table-scoped one). */
 export type Translations = Map<string, Map<string, string>>
 
+/**
+ * What the page needs before it can draw: a few small files. The rest
+ * (geography lists, French category names, the About pages, the Express
+ * Entry draws) load when something asks for them - see the loaders below.
+ */
 export interface Meta {
   summary: SummaryRow[]
-  geoUnits: GeoUnitsEntry[]
   sources: SourceRecord[]
   strings: StringsFile
-  translations: Translations
-  aboutHtml: { en: string; fr: string }
   dataThrough: string
   dataPulled: string | null
-  /** The Express Entry rounds draw by draw, when exported. */
-  drawData: DrawData | null
+  /** Whether draws.json was exported (the Express Entry rounds draw by draw). */
+  hasDraws: boolean
 }
 
-async function loadTranslations(store: DataStore): Promise<Translations> {
+/** French category names (translations.parquet). The Parquet reader loads with it. */
+export async function loadTranslations(store: DataStore): Promise<Translations> {
   const m = await store.manifest()
   const entry = m.files.find((f) => f.path === 'translations.parquet')
   const out: Translations = new Map()
   if (!entry) return out
-  const buf = await (await fetch(new URL(`translations.parquet?v=${entry.hash}`, new URL(store.baseUrl, location.href)))).arrayBuffer()
+  const [buf, { parquetRead }, { compressors }] = await Promise.all([
+    fetch(new URL(`translations.parquet?v=${entry.hash}`, new URL(store.baseUrl, location.href))).then((r) => r.arrayBuffer()),
+    import('hyparquet'), import('hyparquet-compressors')
+  ])
   await parquetRead({
     file: buf,
     columns: ['en_text', 'context', 'table_id', 'fr_text'],
@@ -124,26 +129,28 @@ async function loadTranslations(store: DataStore): Promise<Translations> {
 }
 
 export async function loadMeta(store: DataStore): Promise<Meta> {
-  const text = async (path: string) => {
-    const m = await store.manifest()
-    const f = m.files.find((x) => x.path === path)
-    return (await fetch(new URL(f ? `${path}?v=${f.hash}` : path, new URL(store.baseUrl, location.href)))).text()
-  }
-  const drawData = async () => {
-    const m = await store.manifest()
-    return m.files.some((f) => f.path === 'draws.json') ? store.json<DrawData>('draws.json') : null
-  }
-  const [summary, geoUnits, sources, strings, translations, aboutEn, aboutFr, manifest, draws] = await Promise.all([
+  const [summary, sources, strings, manifest] = await Promise.all([
     store.json<SummaryRow[]>('series_summary.json'),
-    store.json<GeoUnitsEntry[]>('geo_units.json'),
     store.json<SourceRecord[]>('sources.json'),
     store.json<StringsFile>('strings.json'),
-    loadTranslations(store),
-    text('about_en.html'),
-    text('about_fr.html'),
-    store.manifest(),
-    drawData()
+    store.manifest()
   ])
-  return { summary, geoUnits, sources, strings, translations, aboutHtml: { en: aboutEn, fr: aboutFr },
-           dataThrough: manifest.data_through, dataPulled: manifest.data_pulled ?? null, drawData: draws }
+  return { summary, sources, strings, dataThrough: manifest.data_through, dataPulled: manifest.data_pulled ?? null,
+           hasDraws: manifest.files.some((f) => f.path === 'draws.json') }
+}
+
+/** The geographic units at each level, for the place menus. */
+export const loadGeoUnits = (store: DataStore) => store.json<GeoUnitsEntry[]>('geo_units.json')
+
+/** Express Entry rounds, draw by draw. */
+export const loadDrawData = (store: DataStore) => store.json<DrawData>('draws.json')
+
+/** The About page's HTML in one language. */
+export async function loadAbout(store: DataStore, lang: 'en' | 'fr'): Promise<string> {
+  const path = `about_${lang}.html`
+  const m = await store.manifest()
+  const f = m.files.find((x) => x.path === path)
+  const res = await fetch(new URL(f ? `${path}?v=${f.hash}` : path, new URL(store.baseUrl, location.href)))
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${res.url}`)
+  return res.text()
 }
