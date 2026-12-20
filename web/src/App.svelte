@@ -5,6 +5,7 @@
   import { I18n, formatDate, formatMonth, themeLabel } from './lib/i18n'
   import { buildCsv, downloadBlob, downloadText, slug } from './lib/csv'
   import { GENDER_SUB_PREFIX } from './query/constants'
+  import type { PlotData } from './query/plotData'
   import { renderSlide } from './lib/slide'
   import Header from './components/Header.svelte'
   import Controls from './components/Controls.svelte'
@@ -102,6 +103,22 @@
   const yearEnd = $derived(!!app && app.series.includes('(at December 31)'))
   /** A male and a female bar per period (the Gender control's By gender). */
   const paired = $derived(!!app?.plotData?.groups)
+
+  /**
+   * What the chart draws. While a new view's data is on its way the last chart
+   * stays up, dimmed, and morphs into the new one when it arrives.
+   */
+  type Shown = { data: PlotData; granularity: string; percent: boolean; partial: string[]; line: boolean; drawMode: 'dots' | 'bars' }
+  const current = $derived.by((): Shown | null => {
+    const d = app?.plotData
+    if (!app || !d || d.rows.length === 0) return null
+    return { data: d, granularity: app.params?.granularity ?? 'Annual', percent: app.params?.displayAs === 'percent',
+             partial: app.partial.map((p) => p.period), line: app.params?.level ?? false, drawMode: app.drawMode }
+  })
+  let lastShown = $state.raw<Shown | null>(null)
+  $effect(() => { if (current) lastShown = current })
+  const shown = $derived(current ?? (app && !app.plotData && !partitionError ? lastShown : null))
+  const chartLoading = $derived(!!app?.chartPending && !partitionError)
 
   /** Download file name (without extension) describing the current view. */
   function fileBase(): string {
@@ -406,15 +423,28 @@
         </div>
         {#if partitionError}
           <p class="message chart-slot" role="alert">{partitionError}</p>
+        {:else if shown}
+          <div class="chart-wrap" class:loading={chartLoading} aria-busy={chartLoading}>
+            <Chart data={shown.data} lang={app.lang} {i18n} granularity={shown.granularity}
+                   percent={shown.percent} partial={shown.partial}
+                   bind:hidden={hiddenCategories} {nullLabel} line={shown.line} drawMode={shown.drawMode}
+                   bind:this={chartRef} />
+            <span class="sweep" aria-hidden="true"></span>
+          </div>
         {:else if !app.plotData}
-          <p class="message chart-slot" aria-live="polite">{app.lang === 'fr' ? 'Chargement des données…' : 'Loading data…'}</p>
-        {:else if app.plotData.rows.length === 0}
-          <p class="message chart-slot">{i18n.t('no_data', app.lang)}</p>
+          <!-- first load: a faint chart shape until the first chart can be drawn -->
+          <div class="chart-slot ghost" aria-busy="true">
+            <span class="sweep" aria-hidden="true"></span>
+            {#each [38, 46, 52, 49, 58, 64, 61, 70, 76, 72, 84, 90] as h, i (i)}
+              <span class="ghost-bar" style:height="{h}%"></span>
+            {/each}
+            <span class="visually-hidden" aria-live="polite">{app.lang === 'fr' ? 'Chargement des données…' : 'Loading data…'}</span>
+          </div>
         {:else}
-          <Chart data={app.plotData} lang={app.lang} {i18n} granularity={app.params?.granularity ?? 'Annual'}
-                 percent={app.params?.displayAs === 'percent'} partial={app.partial.map((p) => p.period)}
-                 bind:hidden={hiddenCategories} {nullLabel} line={app.params?.level ?? false} drawMode={app.drawMode}
-                 bind:this={chartRef} />
+          <p class="message chart-slot">{i18n.t('no_data', app.lang)}</p>
+        {/if}
+        {#if shown && chartLoading}
+          <span class="visually-hidden" aria-live="polite">{app.lang === 'fr' ? 'Chargement des données…' : 'Loading data…'}</span>
         {/if}
         <p class="note">
           {#if partialNote}<strong class="partial-note"><span class="partial-mark" aria-hidden="true">*</span>{partialNote}</strong>{/if}
@@ -490,4 +520,18 @@
   @media (max-width: 640px) { .page { padding: 16px 12px 32px; } .card { padding: 16px; } }
   /* a message in the chart's place takes the chart's height (Chart.svelte .chart), so nothing below jumps when the chart arrives */
   .chart-slot { height: clamp(250px, calc(100vh - 400px), 560px); margin: 0; padding: 0; display: flex; align-items: center; justify-content: center; }
+  /* Loading: the old chart dims (after a beat, so quick swaps don't flicker) and a bar sweeps across its top. */
+  .chart-wrap, .ghost { position: relative; }
+  .chart-wrap :global(.chart) { transition: opacity 200ms ease 150ms; }
+  .chart-wrap.loading :global(.chart) { opacity: 0.4; pointer-events: none; }
+  .sweep { position: absolute; top: 0; left: 0; right: 0; height: 3px; overflow: hidden; opacity: 0; transition: opacity 150ms ease 150ms; pointer-events: none; }
+  .loading .sweep, .ghost .sweep { opacity: 1; }
+  .sweep::after { content: ''; position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 2px; background: var(--primary); animation: sweep 1.1s ease-in-out infinite; }
+  @keyframes sweep { from { left: -35%; } to { left: 100%; } }
+  .ghost { align-items: flex-end; gap: 2.5%; padding: 28px 16px 24px 56px; box-sizing: border-box; border-bottom: 1px solid #E6EAEE; }
+  .ghost-bar { flex: 1; max-width: 48px; border-radius: 3px 3px 0 0; background: #EEF1F5; }
+  @media (prefers-reduced-motion: reduce) {
+    .chart-wrap :global(.chart) { transition: none; }
+    .sweep::after { animation: none; left: 0; width: 100%; opacity: 0.5; }
+  }
 </style>

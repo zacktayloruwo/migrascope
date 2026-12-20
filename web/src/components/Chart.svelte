@@ -383,9 +383,21 @@
     return () => { ro.disconnect(); chart?.dispose(); chart = undefined }
   })
 
+  /** Visitors who ask for less motion get plain swaps. */
+  const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+  /** How the chart is drawn: bars, paired bars, dots or draw-by-draw, by period granularity. */
+  const shape = $derived(`${data.draws ? 'draws' : ''}|${data.groups ? 'paired' : ''}|${line}|${drawMode}|${granularity}`)
+  let lastShape = ''
+
   $effect(() => {
-    // notMerge: a new view replaces the old series entirely.
-    chart?.setOption(option as echarts.EChartsCoreOption, { notMerge: true })
+    const o = option as echarts.EChartsCoreOption & { animation?: boolean }
+    if (reducedMotion) o.animation = false
+    if (!chart) return
+    // Same shape: series are matched by id, so bars and dots move to their new
+    // values. A different shape replaces the old chart entirely.
+    if (shape === lastShape) chart.setOption(o, { replaceMerge: ['xAxis', 'yAxis', 'series'] })
+    else chart.setOption(o, { notMerge: true })
+    lastShape = shape
   })
 </script>
 

@@ -212,6 +212,10 @@ export class Explorer {
     return isScoreRangeView(data) ? orderScoreRanges(data) : data
   })
 
+  /** The chart on screen is not yet the one the inputs ask for (its data is still on its way). */
+  chartPending = $derived(!this.plotData || (!!this.params && this.params.granularity !== 'Draw' &&
+    !(this.builtKey && this.built?.key === this.builtKey) && !this.pendingDefault()))
+
   /** A draw-by-draw view whose categories are score ranges - the one with a dots/bars toggle. */
   scoreDrawView = $derived(this.params?.granularity === 'Draw' && !!this.plotData && isScoreRangeView(this.plotData))
 
