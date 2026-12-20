@@ -113,6 +113,21 @@
    * no animation or tooltip, larger text, and ECharts' own legend in place of
    * the HTML one, listing only the categories shown.
    */
+  /**
+   * Which period labels fit the on-screen chart's width: every period where
+   * there's room, otherwise every 2nd, 3rd... counted back from the last
+   * period, so the latest (often partial, asterisked) one is always labelled.
+   * Monthly keeps to quarter starts (every 3rd month, or a multiple of 3).
+   */
+  function labelInterval(n: number, rotated: boolean): (i: number) => boolean {
+    const plotWidth = Math.max(120, width - 80) // less the value axis and margins
+    const longest = Math.max(...data.periodOrder.map((p) => p.length))
+    const need = rotated ? 22 : longest * 8 + 8 // px per label: digits at 12px, or a 45° label's footprint
+    let step = Math.max(1, Math.ceil(need / (plotWidth / Math.max(1, n))))
+    if (granularity === 'Monthly') return ((m: number) => (i: number) => i % m === 0)(3 * Math.ceil(step / 3))
+    return (i: number) => (n - 1 - i) % step === 0
+  }
+
   function buildOption(forImage = false) {
     const { periodOrder, rows } = data
     // axis labels at medium weight, so years and values read at a glance
@@ -276,7 +291,9 @@
           axisLabel: {
             rotate: periodOrder.length > (forImage ? 20 : 12) ? 45 : 0, color: '#3A4558', ...axisFont,
             // every label up to 24 periods: the asterisk's two-line label otherwise makes ECharts skip some
-            interval: granularity === 'Monthly' ? (i: number) => i % 3 === 0 : periodOrder.length <= 24 ? 0 : 'auto',
+            interval: forImage
+              ? (granularity === 'Monthly' ? (i: number) => i % 3 === 0 : periodOrder.length <= 24 ? 0 : 'auto')
+              : labelInterval(periodOrder.length, periodOrder.length > 12),
             // a partial period's asterisk sits under its label
             formatter: (v: string) => (partialSet.has(v) ? `${v}\n{star|*}` : v),
             rich: { star: { fontSize: forImage ? 30 : 18, fontWeight: 700, color: '#14213D', lineHeight: forImage ? 26 : 16 } }
@@ -345,6 +362,8 @@
   }
 
   let el: HTMLDivElement
+  /** The chart's width in CSS pixels, so axis labels can thin out on narrow screens. */
+  let width = $state(1000)
   let chart: echarts.ECharts | undefined
 
   $effect(() => {
@@ -359,7 +378,7 @@
       chart?.dispatchAction({ type: 'showTip', x: e.offsetX, y: e.offsetY })
     })
     zr.on('globalout', () => { pointer = null; shownIndex = null })
-    const ro = new ResizeObserver(() => chart?.resize())
+    const ro = new ResizeObserver(() => { chart?.resize(); width = el.clientWidth })
     ro.observe(el)
     return () => { ro.disconnect(); chart?.dispose(); chart = undefined }
   })

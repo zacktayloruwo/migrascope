@@ -25,6 +25,17 @@
   const themes = $derived(THEMES.filter((t) => app.meta.summary.some((r) => r.theme === t.id)))
   const unavailable = $derived(GEO_LEVELS.filter((g) => !app.geoAvailable.has(g)))
   const TOP_N_CHOICES = Array.from({ length: 14 }, (_, i) => i + 2) // 2-15, as in the R app
+
+  // On phones the options below the sentence fold behind one button, so the
+  // chart is on the first screen; the button names the current choices.
+  let optionsOpen = $state(false)
+  const optionsSummary = $derived([
+    i18n.t(app.geoLevel === 'PT' ? 'province_territory_short' : geoLabelKey[app.geoLevel], l),
+    i18n.t(granKey[app.granularity], l),
+    ...(app.gender === 'by' && app.genderAvailable ? [i18n.t('gender_by', l)] : []),
+    ...(app.displayAs === 'percent' && app.percentAllowed ? ['%'] : []),
+    `${app.years[0]}–${app.years[1]}`
+  ].join(' · '))
 </script>
 
 <section class="card" aria-label={l === 'fr' ? 'Paramètres du graphique' : 'Chart settings'}>
@@ -77,7 +88,12 @@
     {/if}
   </p>
 
-  <div class="options">
+  <button type="button" class="options-toggle" aria-expanded={optionsOpen} aria-controls="chart-options"
+          onclick={() => (optionsOpen = !optionsOpen)}>
+    <span class="options-word">Options</span>
+    <span class="options-summary">{optionsSummary}</span>
+  </button>
+  <div class="options" id="chart-options" class:closed={!optionsOpen}>
     <div class="group" role="group" aria-labelledby="lbl-geo">
       <span class="label" id="lbl-geo">{i18n.t('geo_agg_label', l)}</span>
       <div class="segmented">
@@ -200,6 +216,25 @@
   .arrow { color: var(--ink-3); }
   .years select, .group select {
     border: 1px solid var(--border-strong); border-radius: 7px; padding: 3px 6px; background: var(--surface); min-height: 30px;
+  }
+  .options-toggle { display: none; }
+  @media (max-width: 600px) {
+    /* the sentence's selects fill their rows, so a short word like "in" doesn't sit alone */
+    .sentence .pill { flex: 1 1 auto; min-width: 0; }
+    .options-toggle {
+      display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 10px;
+      border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); cursor: pointer;
+      text-align: left; font-size: 13px;
+    }
+    .options-toggle::after {
+      content: ''; margin-left: auto; flex: none; width: 8px; height: 8px;
+      border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2);
+      transform: translateY(-2px) rotate(45deg); transition: transform 0.15s;
+    }
+    .options-toggle[aria-expanded='true']::after { transform: translateY(2px) rotate(-135deg); }
+    .options-word { font-weight: 600; color: var(--ink); }
+    .options-summary { color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .options.closed { display: none; }
   }
   @media (max-width: 640px) {
     .card { padding: 12px; }

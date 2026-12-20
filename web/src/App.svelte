@@ -405,11 +405,11 @@
           </div>
         </div>
         {#if partitionError}
-          <p class="message" role="alert">{partitionError}</p>
+          <p class="message chart-slot" role="alert">{partitionError}</p>
         {:else if !app.plotData}
-          <p class="message" aria-live="polite">{app.lang === 'fr' ? 'Chargement des données…' : 'Loading data…'}</p>
+          <p class="message chart-slot" aria-live="polite">{app.lang === 'fr' ? 'Chargement des données…' : 'Loading data…'}</p>
         {:else if app.plotData.rows.length === 0}
-          <p class="message">{i18n.t('no_data', app.lang)}</p>
+          <p class="message chart-slot">{i18n.t('no_data', app.lang)}</p>
         {:else}
           <Chart data={app.plotData} lang={app.lang} {i18n} granularity={app.params?.granularity ?? 'Annual'}
                  percent={app.params?.displayAs === 'percent'} partial={app.partial.map((p) => p.period)}
@@ -488,4 +488,6 @@
     .about-rail button[aria-current='true'] { border-color: var(--primary); }
   }
   @media (max-width: 640px) { .page { padding: 16px 12px 32px; } .card { padding: 16px; } }
+  /* a message in the chart's place takes the chart's height (Chart.svelte .chart), so nothing below jumps when the chart arrives */
+  .chart-slot { height: clamp(250px, calc(100vh - 400px), 560px); margin: 0; padding: 0; display: flex; align-items: center; justify-content: center; }
 </style>
